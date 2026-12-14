@@ -1,21 +1,82 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart' as intl;
+import 'package:local_auth/local_auth.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-void main() {
+void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const MasarifiApp());
+  final prefs = await SharedPreferences.getInstance();
+  final savedTheme = prefs.getString('masarifi_theme_mode_v1') ?? 'system';
+  final appLock = prefs.getBool('masarifi_app_lock_v1') ?? false;
+  runApp(MasarifiApp(
+    initialThemeMode: _parseThemeMode(savedTheme),
+    initialAppLock: appLock,
+  ));
 }
 
-class MasarifiApp extends StatelessWidget {
-  const MasarifiApp({super.key});
+ThemeMode _parseThemeMode(String mode) {
+  switch (mode) {
+    case 'light':
+      return ThemeMode.light;
+    case 'dark':
+      return ThemeMode.dark;
+    default:
+      return ThemeMode.system;
+  }
+}
+
+class MasarifiApp extends StatefulWidget {
+  final ThemeMode initialThemeMode;
+  final bool initialAppLock;
+
+  const MasarifiApp({
+    super.key,
+    required this.initialThemeMode,
+    required this.initialAppLock,
+  });
+
+  @override
+  State<MasarifiApp> createState() => _MasarifiAppState();
+}
+
+class _MasarifiAppState extends State<MasarifiApp> {
+  late ThemeMode _themeMode;
+  late bool _appLockEnabled;
+  late bool _unlocked;
+
+  @override
+  void initState() {
+    super.initState();
+    _themeMode = widget.initialThemeMode;
+    _appLockEnabled = widget.initialAppLock;
+    _unlocked = !widget.initialAppLock;
+  }
+
+  Future<void> _setThemeMode(ThemeMode mode) async {
+    setState(() => _themeMode = mode);
+    final prefs = await SharedPreferences.getInstance();
+    final str = mode == ThemeMode.light
+        ? 'light'
+        : mode == ThemeMode.dark
+            ? 'dark'
+            : 'system';
+    await prefs.setString('masarifi_theme_mode_v1', str);
+  }
+
+  Future<void> _setAppLock(bool enabled) async {
+    setState(() => _appLockEnabled = enabled);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('masarifi_app_lock_v1', enabled);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -44,8 +105,114 @@ class MasarifiApp extends StatelessWidget {
           brightness: Brightness.dark,
         ),
       ),
-      themeMode: ThemeMode.system,
-      home: const HomeScreen(),
+      themeMode: _themeMode,
+      home: _unlocked
+          ? HomeScreen(
+              themeMode: _themeMode,
+              onThemeChanged: _setThemeMode,
+              appLockEnabled: _appLockEnabled,
+              onAppLockChanged: _setAppLock,
+            )
+          : LockScreen(
+              onUnlocked: () => setState(() => _unlocked = true),
+            ),
+    );
+  }
+}
+
+class LockScreen extends StatefulWidget {
+  final VoidCallback onUnlocked;
+  const LockScreen({super.key, required this.onUnlocked});
+
+  @override
+  State<LockScreen> createState() => _LockScreenState();
+}
+
+class _LockScreenState extends State<LockScreen> {
+  final LocalAuthentication _auth = LocalAuthentication();
+  String _status = 'التطبيق مقفل لحماية بياناتك المالية';
+  bool _authenticating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _authenticate();
+  }
+
+  Future<void> _authenticate() async {
+    if (_authenticating) return;
+    setState(() {
+      _authenticating = true;
+      _status = 'جاري التحقق من الهوية...';
+    });
+    try {
+      final canCheck = await _auth.canCheckBiometrics;
+      final isSupported = await _auth.isDeviceSupported();
+      if (!canCheck && !isSupported) {
+        widget.onUnlocked();
+        return;
+      }
+      final didAuth = await _auth.authenticate(
+        localizedReason: 'افتح تطبيق مصاريفي باستخدام البصمة أو رمز الجهاز',
+        options: const AuthenticationOptions(
+          stickyAuth: true,
+          biometricOnly: false,
+        ),
+      );
+      if (!mounted) return;
+      if (didAuth) {
+        widget.onUnlocked();
+      } else {
+        setState(() {
+          _authenticating = false;
+          _status = 'لم يتم التحقق. اضغط للمحاولة مرة أخرى';
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _authenticating = false;
+        _status = 'تعذّر التحقق بالبصمة، اضغط لإعادة المحاولة';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircleAvatar(
+                radius: 42,
+                backgroundColor: cs.primaryContainer,
+                child: Icon(Icons.lock_rounded, size: 42, color: cs.primary),
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'مصاريفي',
+                style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _status,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: cs.onSurfaceVariant, fontSize: 15),
+              ),
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                onPressed: _authenticate,
+                icon: const Icon(Icons.fingerprint_rounded),
+                label: const Text('فتح التطبيق'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -87,27 +254,173 @@ class TransactionItem {
       );
 }
 
-class CategoryMeta {
-  final String name;
-  final IconData icon;
-  final Color color;
-  const CategoryMeta(this.name, this.icon, this.color);
+class RecurringRule {
+  final String id;
+  final String title;
+  final double amount;
+  final bool isIncome;
+  final String category;
+  final int dayOfMonth;
+  final String lastAppliedMonth; // format: YYYY-MM
+
+  RecurringRule({
+    required this.id,
+    required this.title,
+    required this.amount,
+    required this.isIncome,
+    required this.category,
+    required this.dayOfMonth,
+    required this.lastAppliedMonth,
+  });
+
+  RecurringRule copyWith({String? lastAppliedMonth}) => RecurringRule(
+        id: id,
+        title: title,
+        amount: amount,
+        isIncome: isIncome,
+        category: category,
+        dayOfMonth: dayOfMonth,
+        lastAppliedMonth: lastAppliedMonth ?? this.lastAppliedMonth,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'amount': amount,
+        'isIncome': isIncome,
+        'category': category,
+        'dayOfMonth': dayOfMonth,
+        'lastAppliedMonth': lastAppliedMonth,
+      };
+
+  factory RecurringRule.fromJson(Map<String, dynamic> json) => RecurringRule(
+        id: json['id'] as String,
+        title: json['title'] as String,
+        amount: (json['amount'] as num).toDouble(),
+        isIncome: json['isIncome'] as bool,
+        category: json['category'] as String,
+        dayOfMonth: (json['dayOfMonth'] as num).toInt(),
+        lastAppliedMonth: json['lastAppliedMonth'] as String? ?? '',
+      );
 }
 
-const List<CategoryMeta> expenseCategories = [
-  CategoryMeta('طعام وشراب', Icons.restaurant_rounded, Color(0xFFEF4444)),
-  CategoryMeta('مواصلات', Icons.directions_car_rounded, Color(0xFF3B82F6)),
-  CategoryMeta('فواتير وإنترنت', Icons.receipt_long_rounded, Color(0xFFF59E0B)),
-  CategoryMeta('تسوق', Icons.shopping_bag_rounded, Color(0xFF8B5CF6)),
-  CategoryMeta('صحة', Icons.medical_services_rounded, Color(0xFFEC4899)),
-  CategoryMeta('أخرى', Icons.category_rounded, Color(0xFF64748B)),
+class CategoryModel {
+  final String name;
+  final int iconCode;
+  final int colorValue;
+  final bool isIncome;
+
+  const CategoryModel({
+    required this.name,
+    required this.iconCode,
+    required this.colorValue,
+    required this.isIncome,
+  });
+
+  IconData get icon => IconData(iconCode, fontFamily: 'MaterialIcons');
+  Color get color => Color(colorValue);
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'iconCode': iconCode,
+        'colorValue': colorValue,
+        'isIncome': isIncome,
+      };
+
+  factory CategoryModel.fromJson(Map<String, dynamic> json) => CategoryModel(
+        name: json['name'] as String,
+        iconCode: (json['iconCode'] as num).toInt(),
+        colorValue: (json['colorValue'] as num).toInt(),
+        isIncome: json['isIncome'] as bool,
+      );
+}
+
+final List<CategoryModel> defaultCategories = [
+  CategoryModel(
+      name: 'طعام وشراب',
+      iconCode: Icons.restaurant_rounded.codePoint,
+      colorValue: 0xFFEF4444,
+      isIncome: false),
+  CategoryModel(
+      name: 'مواصلات',
+      iconCode: Icons.directions_car_rounded.codePoint,
+      colorValue: 0xFF3B82F6,
+      isIncome: false),
+  CategoryModel(
+      name: 'فواتير وإنترنت',
+      iconCode: Icons.receipt_long_rounded.codePoint,
+      colorValue: 0xFFF59E0B,
+      isIncome: false),
+  CategoryModel(
+      name: 'تسوق',
+      iconCode: Icons.shopping_bag_rounded.codePoint,
+      colorValue: 0xFF8B5CF6,
+      isIncome: false),
+  CategoryModel(
+      name: 'صحة',
+      iconCode: Icons.medical_services_rounded.codePoint,
+      colorValue: 0xFFEC4899,
+      isIncome: false),
+  CategoryModel(
+      name: 'أخرى',
+      iconCode: Icons.category_rounded.codePoint,
+      colorValue: 0xFF64748B,
+      isIncome: false),
+  CategoryModel(
+      name: 'راتب',
+      iconCode: Icons.payments_rounded.codePoint,
+      colorValue: 0xFF10B981,
+      isIncome: true),
+  CategoryModel(
+      name: 'شغل حر',
+      iconCode: Icons.work_rounded.codePoint,
+      colorValue: 0xFF06B6D4,
+      isIncome: true),
+  CategoryModel(
+      name: 'أرباح',
+      iconCode: Icons.trending_up_rounded.codePoint,
+      colorValue: 0xFF22C55E,
+      isIncome: true),
+  CategoryModel(
+      name: 'أخرى',
+      iconCode: Icons.add_circle_outline_rounded.codePoint,
+      colorValue: 0xFF64748B,
+      isIncome: true),
 ];
 
-const List<CategoryMeta> incomeCategories = [
-  CategoryMeta('راتب', Icons.payments_rounded, Color(0xFF10B981)),
-  CategoryMeta('شغل حر', Icons.work_rounded, Color(0xFF06B6D4)),
-  CategoryMeta('أرباح', Icons.trending_up_rounded, Color(0xFF22C55E)),
-  CategoryMeta('أخرى', Icons.add_circle_outline_rounded, Color(0xFF64748B)),
+const List<IconData> availableCategoryIcons = [
+  Icons.restaurant_rounded,
+  Icons.directions_car_rounded,
+  Icons.receipt_long_rounded,
+  Icons.shopping_bag_rounded,
+  Icons.medical_services_rounded,
+  Icons.home_rounded,
+  Icons.school_rounded,
+  Icons.sports_esports_rounded,
+  Icons.fitness_center_rounded,
+  Icons.pets_rounded,
+  Icons.flight_rounded,
+  Icons.phone_android_rounded,
+  Icons.payments_rounded,
+  Icons.work_rounded,
+  Icons.trending_up_rounded,
+  Icons.savings_rounded,
+  Icons.card_giftcard_rounded,
+  Icons.category_rounded,
+];
+
+const List<int> availableCategoryColors = [
+  0xFFEF4444,
+  0xFFF97316,
+  0xFFF59E0B,
+  0xFF10B981,
+  0xFF0D9488,
+  0xFF06B6D4,
+  0xFF3B82F6,
+  0xFF6366F1,
+  0xFF8B5CF6,
+  0xFFEC4899,
+  0xFF64748B,
 ];
 
 class UpdateReleaseInfo {
@@ -125,7 +438,18 @@ class UpdateReleaseInfo {
 }
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  final ThemeMode themeMode;
+  final Future<void> Function(ThemeMode) onThemeChanged;
+  final bool appLockEnabled;
+  final Future<void> Function(bool) onAppLockChanged;
+
+  const HomeScreen({
+    super.key,
+    required this.themeMode,
+    required this.onThemeChanged,
+    required this.appLockEnabled,
+    required this.onAppLockChanged,
+  });
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -135,21 +459,38 @@ class _HomeScreenState extends State<HomeScreen> {
   static const String _storageKey = 'masarifi_transactions_v1';
   static const String _currencyKey = 'masarifi_currency_v1';
   static const String _repoKey = 'masarifi_github_repo_v1';
+  static const String _budgetKey = 'masarifi_monthly_budget_v1';
+  static const String _categoriesKey = 'masarifi_categories_v1';
+  static const String _recurringKey = 'masarifi_recurring_v1';
   static const String _defaultGithubRepo = 'hamadacapoo/bynBuild-masarifi';
 
   List<TransactionItem> _items = [];
+  List<CategoryModel> _categories = List.of(defaultCategories);
+  List<RecurringRule> _recurringRules = [];
   String _currency = 'ج.م';
   String _githubRepo = _defaultGithubRepo;
-  String _currentVersion = '1.0.4';
+  double _monthlyBudget = 0.0;
+  String _currentVersion = '1.0.5';
+
   int _selectedTab = 0; // 0: الكل، 1: مصاريف، 2: دخل
+  String _searchQuery = '';
+  String? _filterCategory;
   DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month);
   bool _loading = true;
   bool _hasUpdateAvailable = false;
+  bool _showSearchBar = false;
+  final TextEditingController _searchCtrl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     _initApp();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _initApp() async {
@@ -160,6 +501,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } catch (_) {}
     await _loadData();
+    await _processRecurringRules();
     _silentCheckForUpdate();
   }
 
@@ -169,6 +511,10 @@ class _HomeScreenState extends State<HomeScreen> {
       final raw = prefs.getString(_storageKey);
       final savedCurrency = prefs.getString(_currencyKey);
       final savedRepo = prefs.getString(_repoKey);
+      final savedBudget = prefs.getDouble(_budgetKey) ?? 0.0;
+      final savedCats = prefs.getString(_categoriesKey);
+      final savedRec = prefs.getString(_recurringKey);
+
       final List<TransactionItem> loaded = [];
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw) as List<dynamic>;
@@ -177,9 +523,29 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
       loaded.sort((a, b) => b.date.compareTo(a.date));
+
+      List<CategoryModel> loadedCats = List.of(defaultCategories);
+      if (savedCats != null && savedCats.isNotEmpty) {
+        final decodedCats = jsonDecode(savedCats) as List<dynamic>;
+        loadedCats = decodedCats
+            .map((e) => CategoryModel.fromJson(e as Map<String, dynamic>))
+            .toList();
+      }
+
+      List<RecurringRule> loadedRec = [];
+      if (savedRec != null && savedRec.isNotEmpty) {
+        final decodedRec = jsonDecode(savedRec) as List<dynamic>;
+        loadedRec = decodedRec
+            .map((e) => RecurringRule.fromJson(e as Map<String, dynamic>))
+            .toList();
+      }
+
       if (!mounted) return;
       setState(() {
         _items = loaded;
+        _categories = loadedCats;
+        _recurringRules = loadedRec;
+        _monthlyBudget = savedBudget;
         if (savedCurrency != null && savedCurrency.isNotEmpty) {
           _currency = savedCurrency;
         }
@@ -196,10 +562,56 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _saveData() async {
     final prefs = await SharedPreferences.getInstance();
-    final encoded = jsonEncode(_items.map((e) => e.toJson()).toList());
-    await prefs.setString(_storageKey, encoded);
+    await prefs.setString(
+        _storageKey, jsonEncode(_items.map((e) => e.toJson()).toList()));
+    await prefs.setString(_categoriesKey,
+        jsonEncode(_categories.map((e) => e.toJson()).toList()));
+    await prefs.setString(_recurringKey,
+        jsonEncode(_recurringRules.map((e) => e.toJson()).toList()));
     await prefs.setString(_currencyKey, _currency);
     await prefs.setString(_repoKey, _githubRepo);
+    await prefs.setDouble(_budgetKey, _monthlyBudget);
+  }
+
+  Future<void> _processRecurringRules() async {
+    if (_recurringRules.isEmpty) return;
+    final now = DateTime.now();
+    final monthKey =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    bool changed = false;
+    final updatedRules = <RecurringRule>[];
+
+    for (final rule in _recurringRules) {
+      if (rule.lastAppliedMonth != monthKey && now.day >= rule.dayOfMonth) {
+        final maxDay = DateTime(now.year, now.month + 1, 0).day;
+        final safeDay = rule.dayOfMonth.clamp(1, maxDay);
+        _items.insert(
+          0,
+          TransactionItem(
+            id: '${rule.id}_$monthKey',
+            title: '${rule.title} (تلقائي)',
+            amount: rule.amount,
+            isIncome: rule.isIncome,
+            category: rule.category,
+            date: DateTime(now.year, now.month, safeDay),
+          ),
+        );
+        updatedRules.add(rule.copyWith(lastAppliedMonth: monthKey));
+        changed = true;
+      } else {
+        updatedRules.add(rule);
+      }
+    }
+
+    if (changed) {
+      _items.sort((a, b) => b.date.compareTo(a.date));
+      if (mounted) {
+        setState(() {
+          _recurringRules = updatedRules;
+        });
+      }
+      await _saveData();
+    }
   }
 
   bool _isNewerVersion(String remote, String current) {
@@ -306,11 +718,22 @@ class _HomeScreenState extends State<HomeScreen> {
           e.date.month == _selectedMonth.month)
       .toList();
 
+  List<TransactionItem> get _prevMonthItems {
+    final prev = DateTime(_selectedMonth.year, _selectedMonth.month - 1);
+    return _items
+        .where((e) => e.date.year == prev.year && e.date.month == prev.month)
+        .toList();
+  }
+
   double get _totalIncome => _monthItems
       .where((e) => e.isIncome)
       .fold(0.0, (sum, e) => sum + e.amount);
 
   double get _totalExpense => _monthItems
+      .where((e) => !e.isIncome)
+      .fold(0.0, (sum, e) => sum + e.amount);
+
+  double get _prevMonthExpense => _prevMonthItems
       .where((e) => !e.isIncome)
       .fold(0.0, (sum, e) => sum + e.amount);
 
@@ -321,8 +744,16 @@ class _HomeScreenState extends State<HomeScreen> {
     return '${f.format(val)} $_currency';
   }
 
-  CategoryMeta _metaFor(String category, bool isIncome) {
-    final list = isIncome ? incomeCategories : expenseCategories;
+  CategoryModel _metaFor(String category, bool isIncome) {
+    final list = _categories.where((c) => c.isIncome == isIncome).toList();
+    if (list.isEmpty) {
+      return CategoryModel(
+        name: category,
+        iconCode: Icons.category_rounded.codePoint,
+        colorValue: 0xFF64748B,
+        isIncome: isIncome,
+      );
+    }
     return list.firstWhere(
       (c) => c.name == category,
       orElse: () => list.last,
@@ -331,7 +762,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _changeMonth(int delta) {
     setState(() {
-      _selectedMonth = DateTime(_selectedMonth.year, _selectedMonth.month + delta);
+      _selectedMonth =
+          DateTime(_selectedMonth.year, _selectedMonth.month + delta);
+      _filterCategory = null;
     });
   }
 
@@ -343,7 +776,11 @@ class _HomeScreenState extends State<HomeScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (_) => _TransactionSheet(existing: existing, currency: _currency),
+      builder: (_) => _TransactionSheet(
+        existing: existing,
+        currency: _currency,
+        categories: _categories,
+      ),
     );
     if (result == null) return;
     setState(() {
@@ -380,6 +817,58 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  // 1. إعداد الميزانية الشهرية
+  void _openBudgetDialog() {
+    final ctrl = TextEditingController(
+      text: _monthlyBudget > 0
+          ? _monthlyBudget.toString().replaceAll(RegExp(r'\.0$'), '')
+          : '',
+    );
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('الحد الأقصى للمصاريف الشهرية'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'حدد سقف مصاريفك في الشهر عشان التطبيق ينبّهك لو قربت تتجاوزه (اكتب 0 لإلغاء الحد).',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: 'الميزانية الشهرية ($_currency)',
+                border: const OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final val =
+                  double.tryParse(ctrl.text.trim().replaceAll(',', '.')) ?? 0.0;
+              setState(() => _monthlyBudget = val < 0 ? 0.0 : val);
+              await _saveData();
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 2. التقارير ومقارنة الأشهر
   void _showReportsDialog() {
     final expenses = _monthItems.where((e) => !e.isIncome).toList();
     final Map<String, double> byCat = {};
@@ -389,6 +878,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final sorted = byCat.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
 
+    final diff = _totalExpense - _prevMonthExpense;
+    final diffPercent = _prevMonthExpense > 0
+        ? ((diff / _prevMonthExpense) * 100).abs().toStringAsFixed(0)
+        : null;
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -397,17 +891,20 @@ class _HomeScreenState extends State<HomeScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
-        return Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        final cs = Theme.of(ctx).colorScheme;
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.68,
+          maxChildSize: 0.9,
+          builder: (_, scrollCtrl) => ListView(
+            controller: scrollCtrl,
+            padding: const EdgeInsets.all(20),
             children: [
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   const Text(
-                    'تقرير المصاريف حسب الفئة',
+                    'التقارير ومقارنة الأشهر',
                     style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                   ),
                   IconButton(
@@ -415,6 +912,75 @@ class _HomeScreenState extends State<HomeScreen> {
                     onPressed: () => Navigator.pop(ctx),
                   ),
                 ],
+              ),
+              const SizedBox(height: 10),
+              // بطاقة مقارنة الشهر الحالي بالشهر السابق
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest.withOpacity(0.55),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'مقارنة المصاريف بالشهر السابق',
+                      style:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text('الشهر الحالي: ${_formatMoney(_totalExpense)}'),
+                        Text('الشهر السابق: ${_formatMoney(_prevMonthExpense)}'),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Icon(
+                          diff > 0
+                              ? Icons.trending_up_rounded
+                              : diff < 0
+                                  ? Icons.trending_down_rounded
+                                  : Icons.trending_flat_rounded,
+                          color: diff > 0
+                              ? Colors.red.shade600
+                              : diff < 0
+                                  ? Colors.green.shade600
+                                  : cs.outline,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            _prevMonthExpense == 0
+                                ? 'لا توجد مصاريف مسجلة في الشهر السابق للمقارنة'
+                                : diff > 0
+                                    ? 'مصاريفك زادت بمقدار ${_formatMoney(diff)} ($diffPercent%)'
+                                    : diff < 0
+                                        ? 'ممتاز! وفّرت ${_formatMoney(diff.abs())} ($diffPercent% أقل)'
+                                        : 'نفس معدل مصاريف الشهر السابق تماماً',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: diff > 0
+                                  ? Colors.red.shade700
+                                  : diff < 0
+                                      ? Colors.green.shade700
+                                      : cs.onSurface,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+              const Text(
+                'توزيع المصاريف حسب الفئة (اضغط للفلترة)',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
               ),
               const SizedBox(height: 12),
               if (sorted.isEmpty)
@@ -428,49 +994,573 @@ class _HomeScreenState extends State<HomeScreen> {
                   final pct = _totalExpense > 0
                       ? (entry.value / _totalExpense).clamp(0.0, 1.0)
                       : 0.0;
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(meta.icon, color: meta.color, size: 20),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                entry.key,
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w600),
+                  return InkWell(
+                    onTap: () {
+                      setState(() {
+                        _selectedTab = 1;
+                        _filterCategory = entry.key;
+                      });
+                      Navigator.pop(ctx);
+                    },
+                    borderRadius: BorderRadius.circular(12),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(meta.icon, color: meta.color, size: 20),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  entry.key,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w600),
+                                ),
                               ),
-                            ),
-                            Text(
-                              '${_formatMoney(entry.value)} (${(pct * 100).toStringAsFixed(0)}%)',
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(6),
-                          child: LinearProgressIndicator(
-                            value: pct,
-                            minHeight: 8,
-                            color: meta.color,
-                            backgroundColor: meta.color.withOpacity(0.15),
+                              Text(
+                                '${_formatMoney(entry.value)} (${(pct * 100).toStringAsFixed(0)}%)',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold),
+                              ),
+                            ],
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 6),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: LinearProgressIndicator(
+                              value: pct,
+                              minHeight: 8,
+                              color: meta.color,
+                              backgroundColor: meta.color.withOpacity(0.15),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   );
                 }),
-              const SizedBox(height: 8),
             ],
           ),
         );
       },
     );
+  }
+
+  // 3. إدارة الفئات المخصصة
+  void _openManageCategoriesSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.72,
+            maxChildSize: 0.92,
+            builder: (_, scrollCtrl) => Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'تخصيص الفئات',
+                        style: TextStyle(
+                            fontSize: 18, fontWeight: FontWeight.bold),
+                      ),
+                      FilledButton.icon(
+                        onPressed: () async {
+                          final created = await _showAddCategoryDialog();
+                          if (created != null) {
+                            setState(() => _categories.add(created));
+                            setModalState(() {});
+                            await _saveData();
+                          }
+                        },
+                        icon: const Icon(Icons.add, size: 18),
+                        label: const Text('فئة جديدة'),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView.builder(
+                    controller: scrollCtrl,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    itemCount: _categories.length,
+                    itemBuilder: (_, i) {
+                      final cat = _categories[i];
+                      return ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: cat.color.withOpacity(0.15),
+                          child: Icon(cat.icon, color: cat.color),
+                        ),
+                        title: Text(cat.name),
+                        subtitle: Text(cat.isIncome ? 'فئة دخل' : 'فئة مصروف'),
+                        trailing: _categories
+                                    .where((c) => c.isIncome == cat.isIncome)
+                                    .length >
+                                1
+                            ? IconButton(
+                                icon: const Icon(Icons.delete_outline,
+                                    color: Colors.red),
+                                onPressed: () async {
+                                  setState(() => _categories.removeAt(i));
+                                  setModalState(() {});
+                                  await _saveData();
+                                },
+                              )
+                            : null,
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<CategoryModel?> _showAddCategoryDialog() {
+    final nameCtrl = TextEditingController();
+    bool isIncome = false;
+    int selectedIcon = availableCategoryIcons.first.codePoint;
+    int selectedColor = availableCategoryColors.first;
+
+    return showDialog<CategoryModel>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('إضافة فئة جديدة'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('مصروف')),
+                    ButtonSegment(value: true, label: Text('دخل')),
+                  ],
+                  selected: {isIncome},
+                  onSelectionChanged: (s) =>
+                      setDlgState(() => isIncome = s.first),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'اسم الفئة',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text('اختر اللون:',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: availableCategoryColors.map((c) {
+                    return GestureDetector(
+                      onTap: () => setDlgState(() => selectedColor = c),
+                      child: CircleAvatar(
+                        radius: 15,
+                        backgroundColor: Color(c),
+                        child: selectedColor == c
+                            ? const Icon(Icons.check,
+                                size: 16, color: Colors.white)
+                            : null,
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                const Text('اختر الأيقونة:',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: availableCategoryIcons.map((ic) {
+                    final active = ic.codePoint == selectedIcon;
+                    return InkWell(
+                      onTap: () =>
+                          setDlgState(() => selectedIcon = ic.codePoint),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: active
+                              ? Color(selectedColor).withOpacity(0.2)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: active
+                                ? Color(selectedColor)
+                                : Colors.grey.withOpacity(0.3),
+                          ),
+                        ),
+                        child: Icon(ic,
+                            size: 20,
+                            color: active ? Color(selectedColor) : null),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (nameCtrl.text.trim().isEmpty) return;
+                Navigator.pop(
+                  ctx,
+                  CategoryModel(
+                    name: nameCtrl.text.trim(),
+                    iconCode: selectedIcon,
+                    colorValue: selectedColor,
+                    isIncome: isIncome,
+                  ),
+                );
+              },
+              child: const Text('إضافة'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // 4. المعاملات المتكررة تلقائياً
+  void _openRecurringSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.65,
+          maxChildSize: 0.9,
+          builder: (_, scrollCtrl) => Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'المعاملات المتكررة شهرياً',
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    ),
+                    FilledButton.icon(
+                      onPressed: () async {
+                        final rule = await _showAddRecurringDialog();
+                        if (rule != null) {
+                          setState(() => _recurringRules.add(rule));
+                          await _saveData();
+                          await _processRecurringRules();
+                          setModalState(() {});
+                        }
+                      },
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('إضافة'),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: _recurringRules.isEmpty
+                    ? const Center(
+                        child: Text(
+                            'أضف الراتب أو الاشتراكات الثابتة ليتم تسجيلها تلقائياً كل شهر'),
+                      )
+                    : ListView.builder(
+                        controller: scrollCtrl,
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        itemCount: _recurringRules.length,
+                        itemBuilder: (_, i) {
+                          final r = _recurringRules[i];
+                          return Card(
+                            child: ListTile(
+                              title: Text(r.title,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold)),
+                              subtitle: Text(
+                                  '${r.category} • يوم ${r.dayOfMonth} من كل شهر'),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${r.isIncome ? '+' : '-'} ${_formatMoney(r.amount)}',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: r.isIncome
+                                          ? Colors.green.shade700
+                                          : Colors.red.shade700,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.delete_outline,
+                                        color: Colors.red),
+                                    onPressed: () async {
+                                      setState(
+                                          () => _recurringRules.removeAt(i));
+                                      setModalState(() {});
+                                      await _saveData();
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<RecurringRule?> _showAddRecurringDialog() {
+    final titleCtrl = TextEditingController();
+    final amountCtrl = TextEditingController();
+    bool isIncome = false;
+    int day = 1;
+    final expCats = _categories.where((c) => !c.isIncome).toList();
+    final incCats = _categories.where((c) => c.isIncome).toList();
+    String category =
+        expCats.isNotEmpty ? expCats.first.name : 'أخرى';
+
+    return showDialog<RecurringRule>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final cats = isIncome ? incCats : expCats;
+          if (!cats.any((c) => c.name == category) && cats.isNotEmpty) {
+            category = cats.first.name;
+          }
+          return AlertDialog(
+            title: const Text('معاملة متكررة شهرياً'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('مصروف ثابت')),
+                      ButtonSegment(value: true, label: Text('دخل ثابت')),
+                    ],
+                    selected: {isIncome},
+                    onSelectionChanged: (s) => setDlgState(() {
+                      isIncome = s.first;
+                      final list = isIncome ? incCats : expCats;
+                      category = list.isNotEmpty ? list.first.name : 'أخرى';
+                    }),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: titleCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'الوصف (مثال: اشتراك إنترنت، راتب)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: amountCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: 'المبلغ ($_currency)',
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    value: category,
+                    decoration: const InputDecoration(
+                      labelText: 'الفئة',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: cats
+                        .map((c) =>
+                            DropdownMenuItem(value: c.name, child: Text(c.name)))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setDlgState(() => category = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<int>(
+                    value: day,
+                    decoration: const InputDecoration(
+                      labelText: 'يوم الإضافة من كل شهر',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: List.generate(28, (i) => i + 1)
+                        .map((d) => DropdownMenuItem(
+                            value: d, child: Text('يوم $d في الشهر')))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setDlgState(() => day = v);
+                    },
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('إلغاء'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final amt = double.tryParse(
+                      amountCtrl.text.trim().replaceAll(',', '.'));
+                  if (titleCtrl.text.trim().isEmpty || amt == null || amt <= 0) {
+                    return;
+                  }
+                  Navigator.pop(
+                    ctx,
+                    RecurringRule(
+                      id: DateTime.now().microsecondsSinceEpoch.toString(),
+                      title: titleCtrl.text.trim(),
+                      amount: amt,
+                      isIncome: isIncome,
+                      category: category,
+                      dayOfMonth: day,
+                      lastAppliedMonth: '',
+                    ),
+                  );
+                },
+                child: const Text('حفظ'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // 5. النسخ الاحتياطي والاستعادة (JSON & CSV)
+  Future<void> _exportBackupJson() async {
+    try {
+      final dir = await getTemporaryDirectory();
+      final dateTag = intl.DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
+      final file = File('${dir.path}/masarifi_backup_$dateTag.json');
+      final payload = {
+        'app': 'masarifi',
+        'version': _currentVersion,
+        'exportedAt': DateTime.now().toIso8601String(),
+        'currency': _currency,
+        'monthlyBudget': _monthlyBudget,
+        'categories': _categories.map((e) => e.toJson()).toList(),
+        'recurringRules': _recurringRules.map((e) => e.toJson()).toList(),
+        'transactions': _items.map((e) => e.toJson()).toList(),
+      };
+      await file.writeAsString(const JsonEncoder.withIndent('  ').convert(payload));
+      await Share.shareXFiles(
+        [XFile(file.path)],
+        text: 'نسخة احتياطية من بيانات تطبيق مصاريفي',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تعذّر التصدير: $e')),
+      );
+    }
+  }
+
+  Future<void> _exportCsvExcel() async {
+    try {
+      final dir = await getTemporaryDirectory();
+      final dateTag = intl.DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
+      final file = File('${dir.path}/masarifi_report_$dateTag.csv');
+      final sb = StringBuffer('\uFEFF'); // UTF-8 BOM for Arabic Excel
+      sb.writeln('التاريخ,النوع,الفئة,الوصف,المبلغ,العملة');
+      for (final item in _items) {
+        final d = intl.DateFormat('yyyy-MM-dd').format(item.date);
+        final type = item.isIncome ? 'دخل' : 'مصروف';
+        final cleanTitle = item.title.replaceAll(',', ' ');
+        sb.writeln('$d,$type,${item.category},$cleanTitle,${item.amount},$_currency');
+      }
+      await file.writeAsString(sb.toString(), encoding: utf8);
+      await Share.shareXFiles(
+        [XFile(file.path)],
+        text: 'تقرير معاملات مصاريفي (Excel CSV)',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تعذّر تصدير Excel: $e')),
+      );
+    }
+  }
+
+  Future<void> _importBackupJson() async {
+    try {
+      final res = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+      );
+      if (res == null || res.files.single.path == null) return;
+      final content = await File(res.files.single.path!).readAsString();
+      final decoded = jsonDecode(content) as Map<String, dynamic>;
+      if (decoded['app'] != 'masarifi') {
+        throw Exception('ملف النسخة الاحتياطية غير صالح');
+      }
+      final txList = (decoded['transactions'] as List<dynamic>? ?? [])
+          .map((e) => TransactionItem.fromJson(e as Map<String, dynamic>))
+          .toList();
+      final catList = (decoded['categories'] as List<dynamic>? ?? [])
+          .map((e) => CategoryModel.fromJson(e as Map<String, dynamic>))
+          .toList();
+      final recList = (decoded['recurringRules'] as List<dynamic>? ?? [])
+          .map((e) => RecurringRule.fromJson(e as Map<String, dynamic>))
+          .toList();
+
+      setState(() {
+        _items = txList..sort((a, b) => b.date.compareTo(a.date));
+        if (catList.isNotEmpty) _categories = catList;
+        _recurringRules = recList;
+        _currency = decoded['currency'] as String? ?? _currency;
+        _monthlyBudget =
+            (decoded['monthlyBudget'] as num?)?.toDouble() ?? _monthlyBudget;
+      });
+      await _saveData();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تمت استعادة النسخة الاحتياطية بنجاح ✅')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('فشل الاستيراد: $e')),
+      );
+    }
   }
 
   void _pickCurrency() {
@@ -506,15 +1596,150 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _openSettingsSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final isDark = widget.themeMode == ThemeMode.dark;
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'الإعدادات والأدوات',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  secondary: const Icon(Icons.dark_mode_rounded),
+                  title: const Text('الوضع الليلي'),
+                  subtitle: const Text('تفعيل المظهر الداكن للتطبيق'),
+                  value: isDark,
+                  onChanged: (val) async {
+                    await widget
+                        .onThemeChanged(val ? ThemeMode.dark : ThemeMode.light);
+                    setModalState(() {});
+                  },
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.fingerprint_rounded),
+                  title: const Text('قفل التطبيق بالبصمة / الرمز'),
+                  subtitle: const Text('طلب التحقق عند فتح التطبيق'),
+                  value: widget.appLockEnabled,
+                  onChanged: (val) async {
+                    await widget.onAppLockChanged(val);
+                    setModalState(() {});
+                  },
+                ),
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.account_balance_rounded),
+                  title: const Text('الحد الأقصى للميزانية الشهرية'),
+                  subtitle: Text(_monthlyBudget > 0
+                      ? _formatMoney(_monthlyBudget)
+                      : 'غير محدد'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openBudgetDialog();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.repeat_rounded),
+                  title: const Text('المعاملات المتكررة تلقائياً'),
+                  subtitle: Text('${_recurringRules.length} قاعدة نشطة'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openRecurringSheet();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.category_rounded),
+                  title: const Text('تخصيص الفئات (إضافة / حذف)'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openManageCategoriesSheet();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.currency_exchange_rounded),
+                  title: const Text('تغيير العملة'),
+                  subtitle: Text(_currency),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _pickCurrency();
+                  },
+                ),
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.upload_file_rounded),
+                  title: const Text('تصدير نسخة احتياطية (JSON)'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _exportBackupJson();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.table_view_rounded),
+                  title: const Text('تصدير تقرير Excel (CSV)'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _exportCsvExcel();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.restore_rounded),
+                  title: const Text('استعادة نسخة احتياطية (JSON)'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _importBackupJson();
+                  },
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final monthLabel = intl.DateFormat('MMMM yyyy', 'ar').format(_selectedMonth);
+
     final filtered = _monthItems.where((e) {
-      if (_selectedTab == 1) return !e.isIncome;
-      if (_selectedTab == 2) return e.isIncome;
+      if (_selectedTab == 1 && e.isIncome) return false;
+      if (_selectedTab == 2 && !e.isIncome) return false;
+      if (_filterCategory != null && e.category != _filterCategory) {
+        return false;
+      }
+      if (_searchQuery.isNotEmpty) {
+        final q = _searchQuery.toLowerCase();
+        if (!e.title.toLowerCase().contains(q) &&
+            !e.category.toLowerCase().contains(q)) {
+          return false;
+        }
+      }
       return true;
     }).toList();
+
+    final budgetRatio =
+        _monthlyBudget > 0 ? (_totalExpense / _monthlyBudget) : 0.0;
+    final budgetExceeded = _monthlyBudget > 0 && _totalExpense > _monthlyBudget;
+    final budgetNearLimit =
+        _monthlyBudget > 0 && !budgetExceeded && budgetRatio >= 0.8;
 
     return Scaffold(
       appBar: AppBar(
@@ -523,7 +1748,7 @@ class _HomeScreenState extends State<HomeScreen> {
         centerTitle: false,
         actions: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 2),
             child: Badge(
               isLabelVisible: _hasUpdateAvailable,
               backgroundColor: Colors.red,
@@ -538,20 +1763,33 @@ class _HomeScreenState extends State<HomeScreen> {
                 icon: const Icon(Icons.system_update_rounded, size: 18),
                 label: const Text(
                   'تحديث',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                 ),
               ),
             ),
           ),
           IconButton(
-            tooltip: 'تقرير الفئات',
+            tooltip: 'بحث',
+            icon: Icon(_showSearchBar ? Icons.search_off : Icons.search_rounded),
+            onPressed: () {
+              setState(() {
+                _showSearchBar = !_showSearchBar;
+                if (!_showSearchBar) {
+                  _searchCtrl.clear();
+                  _searchQuery = '';
+                }
+              });
+            },
+          ),
+          IconButton(
+            tooltip: 'التقارير ومقارنة الأشهر',
             icon: const Icon(Icons.pie_chart_rounded),
             onPressed: _showReportsDialog,
           ),
           IconButton(
-            tooltip: 'تغيير العملة',
-            icon: const Icon(Icons.currency_exchange_rounded),
-            onPressed: _pickCurrency,
+            tooltip: 'الإعدادات',
+            icon: const Icon(Icons.settings_rounded),
+            onPressed: _openSettingsSheet,
           ),
         ],
       ),
@@ -570,15 +1808,15 @@ class _HomeScreenState extends State<HomeScreen> {
                         borderRadius: BorderRadius.circular(14),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 10),
+                              horizontal: 14, vertical: 8),
                           child: Row(
                             children: [
                               Icon(Icons.new_releases_rounded,
-                                  color: cs.primary, size: 22),
-                              const SizedBox(width: 10),
+                                  color: cs.primary, size: 20),
+                              const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  'يوجد تحديث جديد للتطبيق! اضغط للتنزيل والتثبيت',
+                                  'يوجد تحديث جديد للتطبيق! اضغط للتثبيت',
                                   style: TextStyle(
                                     color: cs.onPrimaryContainer,
                                     fontWeight: FontWeight.w600,
@@ -587,16 +1825,41 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                               ),
                               Icon(Icons.arrow_forward_ios_rounded,
-                                  size: 15, color: cs.onPrimaryContainer),
+                                  size: 14, color: cs.onPrimaryContainer),
                             ],
                           ),
                         ),
                       ),
                     ),
                   ),
+                if (_showSearchBar)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+                    child: TextField(
+                      controller: _searchCtrl,
+                      onChanged: (v) => setState(() => _searchQuery = v.trim()),
+                      decoration: InputDecoration(
+                        hintText: 'ابحث بالاسم أو الفئة...',
+                        prefixIcon: const Icon(Icons.search),
+                        suffixIcon: _searchQuery.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear),
+                                onPressed: () {
+                                  _searchCtrl.clear();
+                                  setState(() => _searchQuery = '');
+                                },
+                              )
+                            : null,
+                        isDense: true,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
                 Padding(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -619,12 +1882,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 // بطاقة الصافي المتبقي مستقلة في منتصف الشاشة فوق بانل الدخل والمصاريف
                 Padding(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                   child: Center(
                     child: Container(
                       width: double.infinity,
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 20, vertical: 18),
+                          horizontal: 20, vertical: 16),
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           colors: [cs.primary, cs.primary.withOpacity(0.82)],
@@ -653,7 +1916,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               fontWeight: FontWeight.w500,
                             ),
                           ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 4),
                           Text(
                             _formatMoney(_balance),
                             textAlign: TextAlign.center,
@@ -671,9 +1934,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 // بانل الدخل والمصاريف أسفل بطاقة الصافي المتبقي
                 Padding(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                   child: Container(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
                       color: cs.surfaceContainerHighest.withOpacity(0.55),
                       borderRadius: BorderRadius.circular(18),
@@ -681,45 +1944,117 @@ class _HomeScreenState extends State<HomeScreen> {
                         color: cs.outlineVariant.withOpacity(0.45),
                       ),
                     ),
-                    child: Row(
+                    child: Column(
                       children: [
-                        Expanded(
-                          child: _SummaryPill(
-                            label: 'الدخل',
-                            value: _formatMoney(_totalIncome),
-                            icon: Icons.arrow_downward_rounded,
-                            iconColor: Colors.green.shade600,
-                            cardColor: cs.surface,
-                            textColor: cs.onSurface,
-                          ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _SummaryPill(
+                                label: 'الدخل',
+                                value: _formatMoney(_totalIncome),
+                                icon: Icons.arrow_downward_rounded,
+                                iconColor: Colors.green.shade600,
+                                cardColor: cs.surface,
+                                textColor: cs.onSurface,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: _SummaryPill(
+                                label: 'المصاريف',
+                                value: _formatMoney(_totalExpense),
+                                icon: Icons.arrow_upward_rounded,
+                                iconColor: Colors.red.shade600,
+                                cardColor: cs.surface,
+                                textColor: cs.onSurface,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: _SummaryPill(
-                            label: 'المصاريف',
-                            value: _formatMoney(_totalExpense),
-                            icon: Icons.arrow_upward_rounded,
-                            iconColor: Colors.red.shade600,
-                            cardColor: cs.surface,
-                            textColor: cs.onSurface,
+                        if (_monthlyBudget > 0) ...[
+                          const SizedBox(height: 10),
+                          InkWell(
+                            onTap: _openBudgetDialog,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      budgetExceeded
+                                          ? '⚠️ تجاوزت الميزانية الشهرية!'
+                                          : budgetNearLimit
+                                              ? '⚡ اقتربت من حد الميزانية'
+                                              : 'الميزانية الشهرية',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: budgetExceeded
+                                            ? Colors.red.shade700
+                                            : budgetNearLimit
+                                                ? Colors.orange.shade800
+                                                : cs.onSurfaceVariant,
+                                      ),
+                                    ),
+                                    Text(
+                                      '${_formatMoney(_totalExpense)} / ${_formatMoney(_monthlyBudget)}',
+                                      style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 5),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(6),
+                                  child: LinearProgressIndicator(
+                                    value: budgetRatio.clamp(0.0, 1.0),
+                                    minHeight: 7,
+                                    color: budgetExceeded
+                                        ? Colors.red.shade600
+                                        : budgetNearLimit
+                                            ? Colors.orange.shade600
+                                            : cs.primary,
+                                    backgroundColor:
+                                        cs.outlineVariant.withOpacity(0.35),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
                 ),
                 Padding(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  child: SegmentedButton<int>(
-                    segments: const [
-                      ButtonSegment(value: 0, label: Text('الكل')),
-                      ButtonSegment(value: 1, label: Text('مصاريف')),
-                      ButtonSegment(value: 2, label: Text('دخل')),
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: SegmentedButton<int>(
+                          segments: const [
+                            ButtonSegment(value: 0, label: Text('الكل')),
+                            ButtonSegment(value: 1, label: Text('مصاريف')),
+                            ButtonSegment(value: 2, label: Text('دخل')),
+                          ],
+                          selected: {_selectedTab},
+                          onSelectionChanged: (s) =>
+                              setState(() => _selectedTab = s.first),
+                        ),
+                      ),
+                      if (_filterCategory != null) ...[
+                        const SizedBox(width: 8),
+                        InputChip(
+                          label: Text(_filterCategory!),
+                          onDeleted: () =>
+                              setState(() => _filterCategory = null),
+                        ),
+                      ],
                     ],
-                    selected: {_selectedTab},
-                    onSelectionChanged: (s) =>
-                        setState(() => _selectedTab = s.first),
                   ),
                 ),
                 Expanded(
@@ -729,18 +2064,12 @@ class _HomeScreenState extends State<HomeScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.account_balance_wallet_outlined,
-                                  size: 56, color: cs.outline),
-                              const SizedBox(height: 10),
+                                  size: 52, color: cs.outline),
+                              const SizedBox(height: 8),
                               Text(
-                                'مفيش معاملات مسجلة هنا',
+                                'مفيش معاملات مطابقة هنا',
                                 style:
                                     TextStyle(color: cs.outline, fontSize: 15),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'اضغط على + لإضافة مصروف أو دخل جديد',
-                                style:
-                                    TextStyle(color: cs.outline, fontSize: 13),
                               ),
                             ],
                           ),
@@ -1221,7 +2550,13 @@ class _SummaryPill extends StatelessWidget {
 class _TransactionSheet extends StatefulWidget {
   final TransactionItem? existing;
   final String currency;
-  const _TransactionSheet({this.existing, required this.currency});
+  final List<CategoryModel> categories;
+
+  const _TransactionSheet({
+    this.existing,
+    required this.currency,
+    required this.categories,
+  });
 
   @override
   State<_TransactionSheet> createState() => _TransactionSheetState();
@@ -1245,10 +2580,10 @@ class _TransactionSheetState extends State<_TransactionSheet> {
         text: e != null
             ? e.amount.toString().replaceAll(RegExp(r'\.0$'), '')
             : '');
-    _category = e?.category ??
-        (_isIncome
-            ? incomeCategories.first.name
-            : expenseCategories.first.name);
+    final cats =
+        widget.categories.where((c) => c.isIncome == _isIncome).toList();
+    _category =
+        e?.category ?? (cats.isNotEmpty ? cats.first.name : 'أخرى');
     _date = e?.date ?? DateTime.now();
   }
 
@@ -1286,8 +2621,9 @@ class _TransactionSheetState extends State<_TransactionSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final categories = _isIncome ? incomeCategories : expenseCategories;
-    if (!categories.any((c) => c.name == _category)) {
+    final categories =
+        widget.categories.where((c) => c.isIncome == _isIncome).toList();
+    if (!categories.any((c) => c.name == _category) && categories.isNotEmpty) {
       _category = categories.first.name;
     }
 
@@ -1325,9 +2661,10 @@ class _TransactionSheetState extends State<_TransactionSheet> {
                 selected: {_isIncome},
                 onSelectionChanged: (s) => setState(() {
                   _isIncome = s.first;
-                  _category = (_isIncome ? incomeCategories : expenseCategories)
-                      .first
-                      .name;
+                  final list = widget.categories
+                      .where((c) => c.isIncome == _isIncome)
+                      .toList();
+                  _category = list.isNotEmpty ? list.first.name : 'أخرى';
                 }),
               ),
               const SizedBox(height: 14),
