@@ -135,13 +135,12 @@ class _HomeScreenState extends State<HomeScreen> {
   static const String _storageKey = 'masarifi_transactions_v1';
   static const String _currencyKey = 'masarifi_currency_v1';
   static const String _repoKey = 'masarifi_github_repo_v1';
-  // المستودع الافتراضي على GitHub (يمكن تغييره من داخل شاشة التحديثات أيضاً)
   static const String _defaultGithubRepo = 'hamadacapoo/bynBuild-masarifi';
 
   List<TransactionItem> _items = [];
   String _currency = 'ج.م';
   String _githubRepo = _defaultGithubRepo;
-  String _currentVersion = '1.0.3';
+  String _currentVersion = '1.0.4';
   int _selectedTab = 0; // 0: الكل، 1: مصاريف، 2: دخل
   DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month);
   bool _loading = true;
@@ -204,10 +203,14 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   bool _isNewerVersion(String remote, String current) {
-    final cleanRemote = remote.replaceAll(RegExp(r'^[^0-9]+'), '').split('+').first;
-    final cleanCurrent = current.replaceAll(RegExp(r'^[^0-9]+'), '').split('+').first;
-    final rParts = cleanRemote.split('.').map((e) => int.tryParse(e) ?? 0).toList();
-    final cParts = cleanCurrent.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final cleanRemote =
+        remote.replaceAll(RegExp(r'^[^0-9]+'), '').split('+').first;
+    final cleanCurrent =
+        current.replaceAll(RegExp(r'^[^0-9]+'), '').split('+').first;
+    final rParts =
+        cleanRemote.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final cParts =
+        cleanCurrent.split('.').map((e) => int.tryParse(e) ?? 0).toList();
     final len = rParts.length > cParts.length ? rParts.length : cParts.length;
     for (int i = 0; i < len; i++) {
       final r = i < rParts.length ? rParts[i] : 0;
@@ -219,11 +222,15 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<UpdateReleaseInfo?> _fetchLatestRelease(String repo) async {
-    final cleanRepo = repo.trim().replaceAll(RegExp(r'^https?://github\.com/'), '').replaceAll(RegExp(r'/$'), '');
+    final cleanRepo = repo
+        .trim()
+        .replaceAll(RegExp(r'^https?://github\.com/'), '')
+        .replaceAll(RegExp(r'/$'), '');
     if (!cleanRepo.contains('/')) {
       throw Exception('صيغة المستودع غير صحيحة. اكتبها هكذا: username/repo');
     }
-    final uri = Uri.parse('https://api.github.com/repos/$cleanRepo/releases/latest');
+    final uri =
+        Uri.parse('https://api.github.com/repos/$cleanRepo/releases/latest');
     final response = await http.get(
       uri,
       headers: {'Accept': 'application/vnd.github+json'},
@@ -515,28 +522,26 @@ class _HomeScreenState extends State<HomeScreen> {
             style: TextStyle(fontWeight: FontWeight.bold)),
         centerTitle: false,
         actions: [
-          Stack(
-            alignment: Alignment.center,
-            children: [
-              IconButton(
-                tooltip: 'التحقق من التحديثات',
-                icon: const Icon(Icons.system_update_rounded),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Badge(
+              isLabelVisible: _hasUpdateAvailable,
+              backgroundColor: Colors.red,
+              child: FilledButton.tonalIcon(
                 onPressed: _openUpdateDialog,
-              ),
-              if (_hasUpdateAvailable)
-                Positioned(
-                  top: 10,
-                  right: 10,
-                  child: Container(
-                    width: 9,
-                    height: 9,
-                    decoration: const BoxDecoration(
-                      color: Colors.red,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
+                style: FilledButton.styleFrom(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-            ],
+                icon: const Icon(Icons.system_update_rounded, size: 18),
+                label: const Text(
+                  'تحديث',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
           ),
           IconButton(
             tooltip: 'تقرير الفئات',
