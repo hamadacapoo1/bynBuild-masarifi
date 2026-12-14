@@ -138,7 +138,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<TransactionItem> _items = [];
   String _currency = 'ج.م';
   String _githubRepo = _defaultGithubRepo;
-  String _currentVersion = '1.0.6';
+  String _currentVersion = '1.0.7';
   int _selectedTab = 0; // 0: الكل، 1: مصاريف، 2: دخل
   DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month);
   bool _loading = true;
