@@ -33,7 +33,7 @@ jobs:
           python3 - << 'EOF'
           import os, re
 
-          # 1. AndroidManifest.xml permissions
+          # 1. AndroidManifest.xml permissions & FileProvider for APK install
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           with open(manifest_path, "r", encoding="utf-8") as f:
               manifest = f.read()
@@ -47,8 +47,34 @@ jobs:
                   manifest = manifest.replace("<application", f"    {p}\n    <application", 1)
 
           manifest = re.sub(r'android:label="[^"]*"', 'android:label="مصاريفي"', manifest)
+
+          provider_xml = '''
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
+          '''
+          if "androidx.core.content.FileProvider" not in manifest:
+              manifest = manifest.replace("</application>", provider_xml + "\n    </application>", 1)
+
           with open(manifest_path, "w", encoding="utf-8") as f:
               f.write(manifest)
+
+          os.makedirs("android/app/src/main/res/xml", exist_ok=True)
+          with open("android/app/src/main/res/xml/file_paths.xml", "w", encoding="utf-8") as f:
+              f.write('''<?xml version="1.0" encoding="utf-8"?>
+          <paths>
+              <cache-path name="cache" path="." />
+              <external-path name="external" path="." />
+              <external-files-path name="external_files" path="." />
+              <files-path name="files" path="." />
+          </paths>
+          ''')
 
           # 2. Generate consistent Release Keystore
           keystore_path = "android/app/masarifi-release.jks"

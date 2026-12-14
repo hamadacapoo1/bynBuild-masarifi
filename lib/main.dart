@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart' as intl;
@@ -115,11 +116,13 @@ class UpdateReleaseInfo {
   final String version;
   final String notes;
   final String apkDownloadUrl;
+  final String releasePageUrl;
   const UpdateReleaseInfo({
     required this.tagName,
     required this.version,
     required this.notes,
     required this.apkDownloadUrl,
+    required this.releasePageUrl,
   });
 }
 
@@ -138,8 +141,8 @@ class _HomeScreenState extends State<HomeScreen> {
   List<TransactionItem> _items = [];
   String _currency = 'ج.م';
   String _githubRepo = _defaultGithubRepo;
-  String _currentVersion = '1.0.7';
-  int _selectedTab = 0; // 0: الكل، 1: مصاريف، 2: دخل
+  String _currentVersion = '1.0.8';
+  int _selectedTab = 0;
   DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month);
   bool _loading = true;
   bool _hasUpdateAvailable = false;
@@ -229,24 +232,47 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!cleanRepo.contains('/')) {
       throw Exception('صيغة المستودع غير صحيحة. اكتبها هكذا: username/repo');
     }
+
+    final headers = {
+      'Accept': 'application/vnd.github+json',
+      'User-Agent': 'Masarifi-Android-App',
+    };
+
+    // نجلب قائمة الإصدارات لتشمل Latest والـ Pre-releases إن وُجدت
     final uri =
-        Uri.parse('https://api.github.com/repos/$cleanRepo/releases/latest');
-    final response = await http.get(
-      uri,
-      headers: {'Accept': 'application/vnd.github+json'},
-    ).timeout(const Duration(seconds: 12));
+        Uri.parse('https://api.github.com/repos/$cleanRepo/releases?per_page=5');
+    final response =
+        await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
 
     if (response.statusCode == 404) {
-      throw Exception('مفيش إصدارات منشورة (Releases) على المستودع ده لسه');
+      throw Exception('المستودع غير موجود أو خاص (Private)');
     }
     if (response.statusCode != 200) {
-      throw Exception('تعذّر الاتصال بالسيرفر (كود ${response.statusCode})');
+      throw Exception('تعذّر الاتصال بـ GitHub (كود ${response.statusCode})');
     }
 
-    final data = jsonDecode(response.body) as Map<String, dynamic>;
-    final tagName = (data['tag_name'] as String? ?? '').trim();
-    final body = (data['body'] as String? ?? '').trim();
-    final assets = (data['assets'] as List? ?? []);
+    final releases = jsonDecode(response.body) as List;
+    if (releases.isEmpty) {
+      throw Exception('مفيش إصدارات منشورة (Releases) على المستودع ده لسه');
+    }
+
+    Map<String, dynamic>? chosen;
+    for (final item in releases) {
+      final map = item as Map<String, dynamic>;
+      if (map['draft'] == true) continue;
+      chosen = map;
+      break;
+    }
+
+    if (chosen == null) {
+      throw Exception('مفيش إصدارات منشورة (Releases) على المستودع ده لسه');
+    }
+
+    final tagName = (chosen['tag_name'] as String? ?? '').trim();
+    final body = (chosen['body'] as String? ?? '').trim();
+    final htmlUrl = (chosen['html_url'] as String? ?? '').trim();
+    final assets = (chosen['assets'] as List? ?? []);
+
     String apkUrl = '';
     for (final asset in assets) {
       final map = asset as Map<String, dynamic>;
@@ -259,7 +285,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final remoteVersion = tagName.replaceAll(RegExp(r'^[^0-9]+'), '');
     if (remoteVersion.isEmpty) {
-      throw Exception('تعذّر قراءة رقم الإصدار الجديد');
+      throw Exception('تعذّر قراءة رقم الإصدار من التاج ($tagName)');
     }
 
     return UpdateReleaseInfo(
@@ -267,6 +293,7 @@ class _HomeScreenState extends State<HomeScreen> {
       version: remoteVersion,
       notes: body,
       apkDownloadUrl: apkUrl,
+      releasePageUrl: htmlUrl,
     );
   }
 
@@ -1001,6 +1028,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
   bool _downloading = false;
   double _progress = 0.0;
   String? _error;
+  String? _statusText;
   UpdateReleaseInfo? _release;
   bool _updateAvailable = false;
   bool _editingRepo = false;
@@ -1022,6 +1050,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
     setState(() {
       _checking = true;
       _error = null;
+      _statusText = null;
       _release = null;
     });
     try {
@@ -1043,10 +1072,20 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
     }
   }
 
+  Future<Directory> _resolveDownloadDirectory() async {
+    try {
+      final ext = await getExternalStorageDirectory();
+      if (ext != null) return ext;
+    } catch (_) {}
+    return getApplicationDocumentsDirectory();
+  }
+
   Future<void> _downloadAndInstall() async {
     final rel = _release;
-    if (rel == null || rel.apkDownloadUrl.isEmpty) {
-      setState(() => _error = 'رابط ملف الـ APK غير متوفر في هذا الإصدار');
+    if (rel == null) return;
+    if (rel.apkDownloadUrl.isEmpty) {
+      setState(() => _error =
+          'الإصدار ${rel.tagName} منشور على GitHub لكن لا يحتوي على ملف .apk مرفق داخل Assets');
       return;
     }
 
@@ -1054,45 +1093,81 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
       _downloading = true;
       _progress = 0.0;
       _error = null;
+      _statusText = 'جاري الاتصال بالسيرفر...';
     });
 
     final client = http.Client();
     try {
       final request = http.Request('GET', Uri.parse(rel.apkDownloadUrl));
-      final response = await client.send(request);
+      request.headers['User-Agent'] = 'Masarifi-Android-App';
+      request.headers['Accept'] = 'application/octet-stream';
+
+      final response =
+          await client.send(request).timeout(const Duration(seconds: 30));
+
       if (response.statusCode != 200) {
-        throw Exception('فشل تحميل التحديث (كود ${response.statusCode})');
+        throw Exception('فشل تحميل الملف من GitHub (كود ${response.statusCode})');
       }
 
       final totalBytes = response.contentLength ?? 0;
       int received = 0;
 
-      final dir = await getTemporaryDirectory();
-      final file = File('${dir.path}/masarifi_update_${rel.version}.apk');
+      final dir = await _resolveDownloadDirectory();
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      final file = File('${dir.path}/masarifi_${rel.version}.apk');
+      if (await file.exists()) {
+        await file.delete();
+      }
       final sink = file.openWrite();
 
       await for (final chunk in response.stream) {
         sink.add(chunk);
         received += chunk.length;
-        if (totalBytes > 0 && mounted) {
-          setState(() => _progress = received / totalBytes);
+        if (mounted) {
+          setState(() {
+            if (totalBytes > 0) {
+              _progress = received / totalBytes;
+              _statusText =
+                  'جاري التحميل... ${(_progress * 100).toStringAsFixed(0)}%';
+            } else {
+              final mb = (received / (1024 * 1024)).toStringAsFixed(1);
+              _statusText = 'تم تحميل $mb ميجابايت...';
+            }
+          });
         }
       }
       await sink.flush();
       await sink.close();
 
-      if (!mounted) return;
-      setState(() => _downloading = false);
+      final fileSize = await file.length();
+      if (fileSize < 100000) {
+        throw Exception('الملف المحمّل غير مكتمل أو تالف');
+      }
 
-      final result = await OpenFilex.open(file.path);
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _statusText = 'اكتمل التحميل، جاري فتح شاشة التثبيت...';
+      });
+
+      final result = await OpenFilex.open(
+        file.path,
+        type: 'application/vnd.android.package-archive',
+      );
+
       if (result.type != ResultType.done && mounted) {
-        setState(() => _error =
-            'تم تحميل الملف، افتحه من التنزيلات أو فعّل التثبيت من مصادر غير معروفة: ${result.message}');
+        setState(() {
+          _error =
+              'تعذّر فتح المثبّت تلقائياً (${result.message}). تأكد من تفعيل "تثبيت التطبيقات غير المعروفة" لتطبيق مصاريفي من إعدادات الهاتف.';
+        });
       }
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _downloading = false;
+        _statusText = null;
         _error = e.toString().replaceFirst('Exception: ', '');
       });
     } finally {
@@ -1173,58 +1248,90 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                   ],
                 ),
               )
-            else if (_error != null)
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: cs.errorContainer,
-                  borderRadius: BorderRadius.circular(12),
+            else ...[
+              if (_error != null) ...[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: cs.errorContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _error!,
+                        style: TextStyle(color: cs.onErrorContainer),
+                      ),
+                      if (_release != null &&
+                          _release!.apkDownloadUrl.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(
+                                ClipboardData(text: _release!.apkDownloadUrl));
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                    content:
+                                        Text('تم نسخ رابط التحميل المباشر')),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          label: const Text('نسخ رابط الـ APK'),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-                child: Text(
-                  _error!,
-                  style: TextStyle(color: cs.onErrorContainer),
-                ),
-              )
-            else if (_release != null && _updateAvailable) ...[
-              Text(
-                'يتوفر إصدار جديد: ${_release!.tagName}',
-                style: TextStyle(
-                  color: cs.primary,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 16,
-                ),
-              ),
-              if (_release!.notes.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _release!.notes,
-                  style: const TextStyle(fontSize: 13),
-                ),
+                const SizedBox(height: 10),
               ],
-              if (_downloading) ...[
-                const SizedBox(height: 14),
-                LinearProgressIndicator(
-                    value: _progress > 0 ? _progress : null),
-                const SizedBox(height: 6),
+              if (_release != null && _updateAvailable) ...[
                 Text(
-                  _progress > 0
-                      ? 'جاري التحميل... ${(_progress * 100).toStringAsFixed(0)}%'
-                      : 'جاري بدء التحميل...',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 12),
+                  'يتوفر إصدار جديد: ${_release!.tagName}',
+                  style: TextStyle(
+                    color: cs.primary,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
                 ),
-              ],
-            ] else if (_release != null)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 12),
-                child: Row(
-                  children: [
-                    Icon(Icons.check_circle_rounded, color: Colors.green),
-                    SizedBox(width: 8),
-                    Expanded(child: Text('أنت تستخدم أحدث إصدار بالفعل')),
-                  ],
+                if (_release!.notes.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _release!.notes,
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ],
+                if (_downloading) ...[
+                  const SizedBox(height: 14),
+                  LinearProgressIndicator(
+                      value: _progress > 0 ? _progress : null),
+                  const SizedBox(height: 6),
+                  Text(
+                    _statusText ?? 'جاري التحميل...',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ] else if (_statusText != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    _statusText!,
+                    style: TextStyle(fontSize: 12, color: cs.primary),
+                  ),
+                ],
+              ] else if (_release != null && _error == null)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Row(
+                    children: [
+                      Icon(Icons.check_circle_rounded, color: Colors.green),
+                      SizedBox(width: 8),
+                      Expanded(child: Text('أنت تستخدم أحدث إصدار بالفعل')),
+                    ],
+                  ),
                 ),
-              ),
+            ],
           ],
         ),
       ),
