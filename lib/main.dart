@@ -71,7 +71,8 @@ class TransactionItem {
         'date': date.toIso8601String(),
       };
 
-  factory TransactionItem.fromJson(Map<String, dynamic> json) => TransactionItem(
+  factory TransactionItem.fromJson(Map<String, dynamic> json) =>
+      TransactionItem(
         id: json['id'] as String,
         title: json['title'] as String,
         amount: (json['amount'] as num).toDouble(),
@@ -85,7 +86,6 @@ class CategoryMeta {
   final String name;
   final IconData icon;
   final Color color;
-
   const CategoryMeta(this.name, this.icon, this.color);
 }
 
@@ -302,12 +302,14 @@ class _HomeScreenState extends State<HomeScreen> {
                             Expanded(
                               child: Text(
                                 entry.key,
-                                style: const TextStyle(fontWeight: FontWeight.w600),
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w600),
                               ),
                             ),
                             Text(
                               '${_formatMoney(entry.value)} (${(pct * 100).toStringAsFixed(0)}%)',
-                              style: const TextStyle(fontWeight: FontWeight.bold),
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.bold),
                             ),
                           ],
                         ),
@@ -370,7 +372,6 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final monthLabel = intl.DateFormat('MMMM yyyy', 'ar').format(_selectedMonth);
-
     final filtered = _monthItems.where((e) {
       if (_selectedTab == 1) return !e.isIncome;
       if (_selectedTab == 2) return e.isIncome;
@@ -379,7 +380,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('مصاريفي', style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('مصاريفي',
+            style: TextStyle(fontWeight: FontWeight.bold)),
         centerTitle: false,
         actions: [
           IconButton(
@@ -399,7 +401,8 @@ class _HomeScreenState extends State<HomeScreen> {
           : Column(
               children: [
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -419,66 +422,101 @@ class _HomeScreenState extends State<HomeScreen> {
                     ],
                   ),
                 ),
+                // بطاقة الصافي المتبقي مستقلة في منتصف الشاشة فوق بانل الدخل والمصاريف
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                  child: Container(
-                    padding: const EdgeInsets.all(18),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [cs.primary, cs.primary.withOpacity(0.8)],
-                        begin: Alignment.topRight,
-                        end: Alignment.bottomLeft,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  child: Center(
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 18),
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [cs.primary, cs.primary.withOpacity(0.82)],
+                          begin: Alignment.topRight,
+                          end: Alignment.bottomLeft,
+                        ),
+                        borderRadius: BorderRadius.circular(20),
+                        boxShadow: [
+                          BoxShadow(
+                            color: cs.primary.withOpacity(0.22),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
                       ),
-                      borderRadius: BorderRadius.circular(20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Text(
+                            'الصافي المتبقي',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: cs.onPrimary.withOpacity(0.88),
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            _formatMoney(_balance),
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: cs.onPrimary,
+                              fontSize: 28,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    child: Column(
+                  ),
+                ),
+                // بانل الدخل والمصاريف أسفل بطاقة الصافي المتبقي
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  child: Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerHighest.withOpacity(0.55),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: cs.outlineVariant.withOpacity(0.45),
+                      ),
+                    ),
+                    child: Row(
                       children: [
-                        Text(
-                          'الصافي المتبقي',
-                          style: TextStyle(
-                            color: cs.onPrimary.withOpacity(0.85),
-                            fontSize: 13,
+                        Expanded(
+                          child: _SummaryPill(
+                            label: 'الدخل',
+                            value: _formatMoney(_totalIncome),
+                            icon: Icons.arrow_downward_rounded,
+                            iconColor: Colors.green.shade600,
+                            cardColor: cs.surface,
+                            textColor: cs.onSurface,
                           ),
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _formatMoney(_balance),
-                          style: TextStyle(
-                            color: cs.onPrimary,
-                            fontSize: 26,
-                            fontWeight: FontWeight.bold,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _SummaryPill(
+                            label: 'المصاريف',
+                            value: _formatMoney(_totalExpense),
+                            icon: Icons.arrow_upward_rounded,
+                            iconColor: Colors.red.shade600,
+                            cardColor: cs.surface,
+                            textColor: cs.onSurface,
                           ),
-                        ),
-                        const SizedBox(height: 16),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _SummaryPill(
-                                label: 'الدخل',
-                                value: _formatMoney(_totalIncome),
-                                icon: Icons.arrow_downward_rounded,
-                                iconColor: const Color(0xFF4ADE80),
-                                textColor: cs.onPrimary,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: _SummaryPill(
-                                label: 'المصاريف',
-                                value: _formatMoney(_totalExpense),
-                                icon: Icons.arrow_upward_rounded,
-                                iconColor: const Color(0xFFFCA5A5),
-                                textColor: cs.onPrimary,
-                              ),
-                            ),
-                          ],
                         ),
                       ],
                     ),
                   ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                   child: SegmentedButton<int>(
                     segments: const [
                       ButtonSegment(value: 0, label: Text('الكل')),
@@ -501,12 +539,14 @@ class _HomeScreenState extends State<HomeScreen> {
                               const SizedBox(height: 10),
                               Text(
                                 'مفيش معاملات مسجلة هنا',
-                                style: TextStyle(color: cs.outline, fontSize: 15),
+                                style:
+                                    TextStyle(color: cs.outline, fontSize: 15),
                               ),
                               const SizedBox(height: 4),
                               Text(
                                 'اضغط على + لإضافة مصروف أو دخل جديد',
-                                style: TextStyle(color: cs.outline, fontSize: 13),
+                                style:
+                                    TextStyle(color: cs.outline, fontSize: 13),
                               ),
                             ],
                           ),
@@ -516,7 +556,8 @@ class _HomeScreenState extends State<HomeScreen> {
                           itemCount: filtered.length,
                           itemBuilder: (context, index) {
                             final item = filtered[index];
-                            final meta = _metaFor(item.category, item.isIncome);
+                            final meta =
+                                _metaFor(item.category, item.isIncome);
                             final dateStr =
                                 intl.DateFormat('d MMM', 'ar').format(item.date);
                             return Dismissible(
@@ -553,7 +594,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                     style: const TextStyle(
                                         fontWeight: FontWeight.w600),
                                   ),
-                                  subtitle: Text('${item.category} • $dateStr'),
+                                  subtitle:
+                                      Text('${item.category} • $dateStr'),
                                   trailing: Text(
                                     '${item.isIncome ? '+' : '-'} ${_formatMoney(item.amount)}',
                                     style: TextStyle(
@@ -586,6 +628,7 @@ class _SummaryPill extends StatelessWidget {
   final String value;
   final IconData icon;
   final Color iconColor;
+  final Color cardColor;
   final Color textColor;
 
   const _SummaryPill({
@@ -593,6 +636,7 @@ class _SummaryPill extends StatelessWidget {
     required this.value,
     required this.icon,
     required this.iconColor,
+    required this.cardColor,
     required this.textColor,
   });
 
@@ -601,12 +645,19 @@ class _SummaryPill extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.14),
+        color: cardColor,
         borderRadius: BorderRadius.circular(14),
       ),
       child: Row(
         children: [
-          Icon(icon, color: iconColor, size: 20),
+          Container(
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: iconColor.withOpacity(0.12),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, color: iconColor, size: 18),
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -614,7 +665,7 @@ class _SummaryPill extends StatelessWidget {
               children: [
                 Text(label,
                     style: TextStyle(
-                        color: textColor.withOpacity(0.8), fontSize: 12)),
+                        color: textColor.withOpacity(0.7), fontSize: 12)),
                 Text(
                   value,
                   maxLines: 1,
@@ -636,7 +687,6 @@ class _SummaryPill extends StatelessWidget {
 class _TransactionSheet extends StatefulWidget {
   final TransactionItem? existing;
   final String currency;
-
   const _TransactionSheet({this.existing, required this.currency});
 
   @override
@@ -658,9 +708,13 @@ class _TransactionSheetState extends State<_TransactionSheet> {
     _isIncome = e?.isIncome ?? false;
     _titleCtrl = TextEditingController(text: e?.title ?? '');
     _amountCtrl = TextEditingController(
-        text: e != null ? e.amount.toString().replaceAll(RegExp(r'\.0$'), '') : '');
+        text: e != null
+            ? e.amount.toString().replaceAll(RegExp(r'\.0$'), '')
+            : '');
     _category = e?.category ??
-        (_isIncome ? incomeCategories.first.name : expenseCategories.first.name);
+        (_isIncome
+            ? incomeCategories.first.name
+            : expenseCategories.first.name);
     _date = e?.date ?? DateTime.now();
   }
 
@@ -685,7 +739,8 @@ class _TransactionSheetState extends State<_TransactionSheet> {
     if (!_formKey.currentState!.validate()) return;
     final amount = double.parse(_amountCtrl.text.trim().replaceAll(',', '.'));
     final item = TransactionItem(
-      id: widget.existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
+      id: widget.existing?.id ??
+          DateTime.now().microsecondsSinceEpoch.toString(),
       title: _titleCtrl.text.trim(),
       amount: amount,
       isIncome: _isIncome,
@@ -753,8 +808,7 @@ class _TransactionSheetState extends State<_TransactionSheet> {
                 ),
                 validator: (v) {
                   if (v == null || v.trim().isEmpty) return 'اكتب المبلغ';
-                  final parsed =
-                      double.tryParse(v.trim().replaceAll(',', '.'));
+                  final parsed = double.tryParse(v.trim().replaceAll(',', '.'));
                   if (parsed == null || parsed <= 0) {
                     return 'اكتب رقم صحيح أكبر من صفر';
                   }

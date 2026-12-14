@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android Release APK
 
 on:
   push:
@@ -8,6 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,20 +26,100 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Generate Android platform files
+      - name: Generate Android Platform Files
         run: |
-          flutter create --platforms=android --org com.galal.masarifi --project-name masarifi .
+          flutter create --platforms=android --project-name masarifi --org com.masarifi.app .
           rm -rf test
 
-      - name: Get dependencies
-        run: flutter pub get
+      - name: Generate Consistent Release Keystore & Configure Signing
+        run: |
+          keytool -genkey -v \
+            -keystore android/app/masarifi-release.jks \
+            -alias masarifi_key \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass Masarifi@2026 \
+            -keypass Masarifi@2026 \
+            -dname "CN=Masarifi, OU=Mobile, O=MasarifiApp, L=Tanta, ST=Gharbia, C=EG"
 
-      - name: Build Release APK
-        run: flutter build apk --release
+          cat << 'EOF' > android/key.properties
+          storePassword=Masarifi@2026
+          keyPassword=Masarifi@2026
+          keyAlias=masarifi_key
+          storeFile=masarifi-release.jks
+          EOF
 
-      - name: Upload APK
+          python3 - << 'PYEOF'
+          import os, re
+
+          gradle_kts = "android/app/build.gradle.kts"
+          gradle_groovy = "android/app/build.gradle"
+
+          if os.path.exists(gradle_kts):
+              with open(gradle_kts, "r") as f:
+                  content = f.read()
+              header = '''import java.util.Properties
+          import java.io.FileInputStream
+
+          val keystoreProperties = Properties()
+          val keystorePropertiesFile = rootProject.file("key.properties")
+          if (keystorePropertiesFile.exists()) {
+              keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+          }
+          '''
+              content = header + "\n" + content
+              signing_block = '''    signingConfigs {
+                  create("release") {
+                      keyAlias = keystoreProperties.getProperty("keyAlias")
+                      keyPassword = keystoreProperties.getProperty("keyPassword")
+                      storeFile = file(keystoreProperties.getProperty("storeFile"))
+                      storePassword = keystoreProperties.getProperty("storePassword")
+                  }
+              }
+              buildTypes {'''
+              content = content.replace("    buildTypes {", signing_block, 1)
+              content = content.replace(
+                  "signingConfig = signingConfigs.getByName(\"debug\")",
+                  "signingConfig = signingConfigs.getByName(\"release\")"
+              )
+              with open(gradle_kts, "w") as f:
+                  f.write(content)
+          elif os.path.exists(gradle_groovy):
+              with open(gradle_groovy, "r") as f:
+                  content = f.read()
+              header = '''def keystoreProperties = new Properties()
+          def keystorePropertiesFile = rootProject.file('key.properties')
+          if (keystorePropertiesFile.exists()) {
+              keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+          }
+          '''
+              content = header + "\n" + content
+              signing_block = '''    signingConfigs {
+                  release {
+                      keyAlias keystoreProperties['keyAlias']
+                      keyPassword keystoreProperties['keyPassword']
+                      storeFile file(keystoreProperties['storeFile'])
+                      storePassword keystoreProperties['storePassword']
+                  }
+              }
+              buildTypes {'''
+              content = content.replace("    buildTypes {", signing_block, 1)
+              content = content.replace(
+                  "signingConfig signingConfigs.debug",
+                  "signingConfig signingConfigs.release"
+              )
+              with open(gradle_groovy, "w") as f:
+                  f.write(content)
+          PYEOF
+
+      - name: Install Dependencies & Build Release APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: masarifi-release-apk
+          name: masarifi-v1.0.1-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
-          if-no-files-found: error
