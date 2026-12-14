@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,10 +29,25 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Generate Android Platform Files
+      - name: Generate Android Platform Files & Configure Permissions
         run: |
           flutter create --platforms=android --project-name masarifi --org com.masarifi.app .
           rm -rf test
+
+          python3 - << 'PYEOF'
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              manifest = f.read()
+
+          perms = '''    <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>'''
+
+          if "android.permission.INTERNET" not in manifest:
+              manifest = manifest.replace("<application", perms + "\n    <application", 1)
+
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(manifest)
+          PYEOF
 
       - name: Generate Consistent Release Keystore & Configure Signing
         run: |
@@ -70,7 +88,6 @@ jobs:
           }
           '''
 
-              # Place keystore_loader AFTER plugins { ... } block
               idx = content.find("plugins {")
               if idx != -1:
                   brace_count = 0
@@ -115,7 +132,6 @@ jobs:
           }
           '''
 
-              # Place keystore_loader AFTER plugins { ... } block
               idx = content.find("plugins {")
               if idx != -1:
                   brace_count = 0
@@ -155,8 +171,22 @@ jobs:
           flutter pub get
           flutter build apk --release
 
-      - name: Upload Release APK
+      - name: Extract App Version
+        id: app_ver
+        run: |
+          VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          echo "version=$VER" >> $GITHUB_OUTPUT
+
+      - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: masarifi-v1.0.2-release-apk
+          name: masarifi-v${{ steps.app_ver.outputs.version }}-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Publish GitHub Release for In-App Auto-Update
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.app_ver.outputs.version }}
+          name: مصاريفي v${{ steps.app_ver.outputs.version }}
+          body: تحديث جديد لتطبيق مصاريفي (v${{ steps.app_ver.outputs.version }})
+          files: build/app/outputs/flutter-apk/app-release.apk

@@ -1,7 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart' as intl;
+import 'package:open_filex/open_filex.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -105,6 +110,20 @@ const List<CategoryMeta> incomeCategories = [
   CategoryMeta('أخرى', Icons.add_circle_outline_rounded, Color(0xFF64748B)),
 ];
 
+class UpdateReleaseInfo {
+  final String tagName;
+  final String version;
+  final String notes;
+  final String apkDownloadUrl;
+
+  const UpdateReleaseInfo({
+    required this.tagName,
+    required this.version,
+    required this.notes,
+    required this.apkDownloadUrl,
+  });
+}
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -115,17 +134,34 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   static const String _storageKey = 'masarifi_transactions_v1';
   static const String _currencyKey = 'masarifi_currency_v1';
+  static const String _repoKey = 'masarifi_github_repo_v1';
+  // المستودع الافتراضي على GitHub (يمكن تغييره من داخل شاشة التحديثات أيضاً)
+  static const String _defaultGithubRepo = 'hamadacapoo/bynBuild-masarifi';
 
   List<TransactionItem> _items = [];
   String _currency = 'ج.م';
+  String _githubRepo = _defaultGithubRepo;
+  String _currentVersion = '1.0.3';
   int _selectedTab = 0; // 0: الكل، 1: مصاريف، 2: دخل
   DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month);
   bool _loading = true;
+  bool _hasUpdateAvailable = false;
 
   @override
   void initState() {
     super.initState();
-    _loadData();
+    _initApp();
+  }
+
+  Future<void> _initApp() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (mounted && info.version.isNotEmpty) {
+        setState(() => _currentVersion = info.version);
+      }
+    } catch (_) {}
+    await _loadData();
+    _silentCheckForUpdate();
   }
 
   Future<void> _loadData() async {
@@ -133,6 +169,7 @@ class _HomeScreenState extends State<HomeScreen> {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_storageKey);
       final savedCurrency = prefs.getString(_currencyKey);
+      final savedRepo = prefs.getString(_repoKey);
       final List<TransactionItem> loaded = [];
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw) as List<dynamic>;
@@ -147,6 +184,9 @@ class _HomeScreenState extends State<HomeScreen> {
         if (savedCurrency != null && savedCurrency.isNotEmpty) {
           _currency = savedCurrency;
         }
+        if (savedRepo != null && savedRepo.trim().isNotEmpty) {
+          _githubRepo = savedRepo.trim();
+        }
         _loading = false;
       });
     } catch (_) {
@@ -160,6 +200,97 @@ class _HomeScreenState extends State<HomeScreen> {
     final encoded = jsonEncode(_items.map((e) => e.toJson()).toList());
     await prefs.setString(_storageKey, encoded);
     await prefs.setString(_currencyKey, _currency);
+    await prefs.setString(_repoKey, _githubRepo);
+  }
+
+  bool _isNewerVersion(String remote, String current) {
+    final cleanRemote = remote.replaceAll(RegExp(r'^[^0-9]+'), '').split('+').first;
+    final cleanCurrent = current.replaceAll(RegExp(r'^[^0-9]+'), '').split('+').first;
+    final rParts = cleanRemote.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final cParts = cleanCurrent.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final len = rParts.length > cParts.length ? rParts.length : cParts.length;
+    for (int i = 0; i < len; i++) {
+      final r = i < rParts.length ? rParts[i] : 0;
+      final c = i < cParts.length ? cParts[i] : 0;
+      if (r > c) return true;
+      if (r < c) return false;
+    }
+    return false;
+  }
+
+  Future<UpdateReleaseInfo?> _fetchLatestRelease(String repo) async {
+    final cleanRepo = repo.trim().replaceAll(RegExp(r'^https?://github\.com/'), '').replaceAll(RegExp(r'/$'), '');
+    if (!cleanRepo.contains('/')) {
+      throw Exception('صيغة المستودع غير صحيحة. اكتبها هكذا: username/repo');
+    }
+    final uri = Uri.parse('https://api.github.com/repos/$cleanRepo/releases/latest');
+    final response = await http.get(
+      uri,
+      headers: {'Accept': 'application/vnd.github+json'},
+    ).timeout(const Duration(seconds: 12));
+
+    if (response.statusCode == 404) {
+      throw Exception('مفيش إصدارات منشورة (Releases) على المستودع ده لسه');
+    }
+    if (response.statusCode != 200) {
+      throw Exception('تعذّر الاتصال بالسيرفر (كود ${response.statusCode})');
+    }
+
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    final tagName = (data['tag_name'] as String? ?? '').trim();
+    final body = (data['body'] as String? ?? '').trim();
+    final assets = (data['assets'] as List<dynamic>? ?? []);
+
+    String apkUrl = '';
+    for (final asset in assets) {
+      final map = asset as Map<String, dynamic>;
+      final name = (map['name'] as String? ?? '').toLowerCase();
+      if (name.endsWith('.apk')) {
+        apkUrl = map['browser_download_url'] as String? ?? '';
+        break;
+      }
+    }
+
+    final remoteVersion = tagName.replaceAll(RegExp(r'^[^0-9]+'), '');
+    if (remoteVersion.isEmpty) {
+      throw Exception('تعذّر قراءة رقم الإصدار الجديد');
+    }
+
+    return UpdateReleaseInfo(
+      tagName: tagName,
+      version: remoteVersion,
+      notes: body,
+      apkDownloadUrl: apkUrl,
+    );
+  }
+
+  Future<void> _silentCheckForUpdate() async {
+    try {
+      final info = await _fetchLatestRelease(_githubRepo);
+      if (info != null && _isNewerVersion(info.version, _currentVersion)) {
+        if (mounted) setState(() => _hasUpdateAvailable = true);
+      }
+    } catch (_) {}
+  }
+
+  void _openUpdateDialog() {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _AppUpdateDialog(
+        currentVersion: _currentVersion,
+        initialRepo: _githubRepo,
+        fetchRelease: _fetchLatestRelease,
+        isNewerVersion: _isNewerVersion,
+        onRepoChanged: (newRepo) async {
+          setState(() => _githubRepo = newRepo);
+          await _saveData();
+        },
+        onUpdateStatusChanged: (available) {
+          if (mounted) setState(() => _hasUpdateAvailable = available);
+        },
+      ),
+    );
   }
 
   List<TransactionItem> get _monthItems => _items
@@ -384,6 +515,29 @@ class _HomeScreenState extends State<HomeScreen> {
             style: TextStyle(fontWeight: FontWeight.bold)),
         centerTitle: false,
         actions: [
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              IconButton(
+                tooltip: 'التحقق من التحديثات',
+                icon: const Icon(Icons.system_update_rounded),
+                onPressed: _openUpdateDialog,
+              ),
+              if (_hasUpdateAvailable)
+                Positioned(
+                  top: 10,
+                  right: 10,
+                  child: Container(
+                    width: 9,
+                    height: 9,
+                    decoration: const BoxDecoration(
+                      color: Colors.red,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+            ],
+          ),
           IconButton(
             tooltip: 'تقرير الفئات',
             icon: const Icon(Icons.pie_chart_rounded),
@@ -400,6 +554,41 @@ class _HomeScreenState extends State<HomeScreen> {
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
+                if (_hasUpdateAvailable)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+                    child: Material(
+                      color: cs.primaryContainer,
+                      borderRadius: BorderRadius.circular(14),
+                      child: InkWell(
+                        onTap: _openUpdateDialog,
+                        borderRadius: BorderRadius.circular(14),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          child: Row(
+                            children: [
+                              Icon(Icons.new_releases_rounded,
+                                  color: cs.primary, size: 22),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'يوجد تحديث جديد للتطبيق! اضغط للتنزيل والتثبيت',
+                                  style: TextStyle(
+                                    color: cs.onPrimaryContainer,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                              Icon(Icons.arrow_forward_ios_rounded,
+                                  size: 15, color: cs.onPrimaryContainer),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 Padding(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -619,6 +808,346 @@ class _HomeScreenState extends State<HomeScreen> {
         icon: const Icon(Icons.add_rounded),
         label: const Text('إضافة معاملة'),
       ),
+    );
+  }
+}
+
+class _AppUpdateDialog extends StatefulWidget {
+  final String currentVersion;
+  final String initialRepo;
+  final Future<UpdateReleaseInfo?> Function(String repo) fetchRelease;
+  final bool Function(String remote, String current) isNewerVersion;
+  final Future<void> Function(String newRepo) onRepoChanged;
+  final void Function(bool available) onUpdateStatusChanged;
+
+  const _AppUpdateDialog({
+    required this.currentVersion,
+    required this.initialRepo,
+    required this.fetchRelease,
+    required this.isNewerVersion,
+    required this.onRepoChanged,
+    required this.onUpdateStatusChanged,
+  });
+
+  @override
+  State<_AppUpdateDialog> createState() => _AppUpdateDialogState();
+}
+
+class _AppUpdateDialogState extends State<_AppUpdateDialog> {
+  late final TextEditingController _repoCtrl;
+  bool _checking = true;
+  bool _downloading = false;
+  double? _downloadProgress;
+  String? _errorMessage;
+  UpdateReleaseInfo? _releaseInfo;
+  bool _isUpdateNewer = false;
+  bool _showRepoSettings = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _repoCtrl = TextEditingController(text: widget.initialRepo);
+    _checkUpdate();
+  }
+
+  @override
+  void dispose() {
+    _repoCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _checkUpdate() async {
+    setState(() {
+      _checking = true;
+      _errorMessage = null;
+      _releaseInfo = null;
+    });
+
+    try {
+      final info = await widget.fetchRelease(_repoCtrl.text);
+      if (!mounted) return;
+      final newer = info != null &&
+          widget.isNewerVersion(info.version, widget.currentVersion);
+      widget.onUpdateStatusChanged(newer);
+      setState(() {
+        _releaseInfo = info;
+        _isUpdateNewer = newer;
+        _checking = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = e.toString().replaceFirst('Exception: ', '');
+        _checking = false;
+      });
+    }
+  }
+
+  Future<void> _downloadAndInstall() async {
+    final info = _releaseInfo;
+    if (info == null || info.apkDownloadUrl.isEmpty) {
+      setState(() {
+        _errorMessage = 'ملف APK غير مرفق في هذا الإصدار على GitHub';
+      });
+      return;
+    }
+
+    setState(() {
+      _downloading = true;
+      _downloadProgress = 0.0;
+      _errorMessage = null;
+    });
+
+    http.Client? client;
+    try {
+      client = http.Client();
+      final request = http.Request('GET', Uri.parse(info.apkDownloadUrl));
+      final response = await client.send(request);
+
+      if (response.statusCode != 200) {
+        throw Exception('فشل تحميل التحديث (كود ${response.statusCode})');
+      }
+
+      final totalBytes = response.contentLength ?? 0;
+      final dir = await getTemporaryDirectory();
+      final filePath = '${dir.path}/masarifi_update_${info.version}.apk';
+      final file = File(filePath);
+      if (await file.exists()) {
+        await file.delete();
+      }
+      final sink = file.openWrite();
+
+      int receivedBytes = 0;
+      await for (final chunk in response.stream) {
+        sink.add(chunk);
+        receivedBytes += chunk.length;
+        if (totalBytes > 0 && mounted) {
+          setState(() {
+            _downloadProgress = (receivedBytes / totalBytes).clamp(0.0, 1.0);
+          });
+        }
+      }
+      await sink.flush();
+      await sink.close();
+
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _downloadProgress = 1.0;
+      });
+
+      final result = await OpenFilex.open(
+        filePath,
+        type: 'application/vnd.android.package-archive',
+      );
+      if (result.type != ResultType.done && mounted) {
+        setState(() {
+          _errorMessage =
+              'تم تحميل التحديث لكن تعذّر فتح المثبّت تلقائياً: ${result.message}';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      });
+    } finally {
+      client?.close();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      title: Row(
+        children: [
+          Icon(Icons.system_update_rounded, color: cs.primary),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              'تحديث التطبيق',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+          ),
+          IconButton(
+            tooltip: 'إعدادات المستودع',
+            icon: Icon(
+              _showRepoSettings ? Icons.expand_less : Icons.settings_outlined,
+              size: 20,
+            ),
+            onPressed: _downloading
+                ? null
+                : () => setState(() => _showRepoSettings = !_showRepoSettings),
+          ),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHighest.withOpacity(0.6),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('الإصدار الحالي:', style: TextStyle(fontSize: 13)),
+                  Text(
+                    'v${widget.currentVersion}',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+            if (_showRepoSettings) ...[
+              const SizedBox(height: 12),
+              TextField(
+                controller: _repoCtrl,
+                textDirection: TextDirection.ltr,
+                decoration: const InputDecoration(
+                  labelText: 'مستودع GitHub (user/repo)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  await widget.onRepoChanged(_repoCtrl.text.trim());
+                  await _checkUpdate();
+                },
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('حفظ وفحص التحديثات'),
+              ),
+            ],
+            const SizedBox(height: 16),
+            if (_checking)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 18),
+                child: Column(
+                  children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 12),
+                    Text('جاري البحث عن تحديثات جديدة...'),
+                  ],
+                ),
+              )
+            else if (_downloading)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Column(
+                  children: [
+                    LinearProgressIndicator(value: _downloadProgress),
+                    const SizedBox(height: 10),
+                    Text(
+                      _downloadProgress != null
+                          ? 'جاري تحميل التحديث... ${((_downloadProgress!) * 100).toStringAsFixed(0)}%'
+                          : 'جاري تحميل التحديث...',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+              )
+            else if (_errorMessage != null)
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.red.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  _errorMessage!,
+                  style: TextStyle(color: Colors.red.shade700, fontSize: 13),
+                ),
+              )
+            else if (_releaseInfo != null && _isUpdateNewer)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.green.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.check_circle_rounded,
+                            color: Colors.green.shade700),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'يتوفر إصدار جديد: v${_releaseInfo!.version}',
+                            style: TextStyle(
+                              color: Colors.green.shade800,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_releaseInfo!.notes.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    const Text(
+                      'ما الجديد في هذا الإصدار:',
+                      style:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _releaseInfo!.notes,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ],
+                ],
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Row(
+                  children: [
+                    Icon(Icons.verified_rounded, color: cs.primary),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'أنت تستخدم أحدث إصدار من التطبيق بالفعل.',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        if (!_downloading)
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('إغلاق'),
+          ),
+        if (!_checking && !_downloading && _errorMessage != null)
+          FilledButton.icon(
+            onPressed: _checkUpdate,
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('إعادة المحاولة'),
+          ),
+        if (!_checking && !_downloading && _isUpdateNewer)
+          FilledButton.icon(
+            onPressed: _downloadAndInstall,
+            icon: const Icon(Icons.download_rounded, size: 18),
+            label: const Text('تحديث وتثبيت الآن'),
+          ),
+      ],
     );
   }
 }
