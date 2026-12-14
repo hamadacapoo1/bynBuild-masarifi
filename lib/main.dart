@@ -141,11 +141,15 @@ class _HomeScreenState extends State<HomeScreen> {
   List<TransactionItem> _items = [];
   String _currency = 'ج.م';
   String _githubRepo = _defaultGithubRepo;
-  String _currentVersion = '1.0.8';
+  String _currentVersion = '1.0.9';
   int _selectedTab = 0;
   DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month);
   bool _loading = true;
   bool _hasUpdateAvailable = false;
+
+  // وضع التحديد المتعدد والحذف
+  bool _selectionMode = false;
+  final Set<String> _selectedIds = {};
 
   @override
   void initState() {
@@ -238,7 +242,6 @@ class _HomeScreenState extends State<HomeScreen> {
       'User-Agent': 'Masarifi-Android-App',
     };
 
-    // نجلب قائمة الإصدارات لتشمل Latest والـ Pre-releases إن وُجدت
     final uri =
         Uri.parse('https://api.github.com/repos/$cleanRepo/releases?per_page=5');
     final response =
@@ -332,6 +335,12 @@ class _HomeScreenState extends State<HomeScreen> {
           e.date.month == _selectedMonth.month)
       .toList();
 
+  List<TransactionItem> get _filteredItems => _monthItems.where((e) {
+        if (_selectedTab == 1) return !e.isIncome;
+        if (_selectedTab == 2) return e.isIncome;
+        return true;
+      }).toList();
+
   double get _totalIncome => _monthItems
       .where((e) => e.isIncome)
       .fold(0.0, (sum, e) => sum + e.amount);
@@ -358,7 +367,109 @@ class _HomeScreenState extends State<HomeScreen> {
   void _changeMonth(int delta) {
     setState(() {
       _selectedMonth = DateTime(_selectedMonth.year, _selectedMonth.month + delta);
+      _exitSelectionMode();
     });
+  }
+
+  void _enterSelectionMode([String? initialId]) {
+    setState(() {
+      _selectionMode = true;
+      _selectedIds.clear();
+      if (initialId != null) {
+        _selectedIds.add(initialId);
+      }
+    });
+  }
+
+  void _exitSelectionMode() {
+    setState(() {
+      _selectionMode = false;
+      _selectedIds.clear();
+    });
+  }
+
+  void _toggleSelection(String id) {
+    setState(() {
+      if (_selectedIds.contains(id)) {
+        _selectedIds.remove(id);
+      } else {
+        _selectedIds.add(id);
+      }
+    });
+  }
+
+  void _toggleSelectAll(List<TransactionItem> visible) {
+    setState(() {
+      final allSelected =
+          visible.isNotEmpty && visible.every((e) => _selectedIds.contains(e.id));
+      if (allSelected) {
+        for (final e in visible) {
+          _selectedIds.remove(e.id);
+        }
+      } else {
+        for (final e in visible) {
+          _selectedIds.add(e.id);
+        }
+      }
+    });
+  }
+
+  Future<void> _confirmAndDeleteSelected() async {
+    if (_selectedIds.isEmpty) return;
+    final count = _selectedIds.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تأكيد الحذف'),
+        content: Text(
+          count == 1
+              ? 'هل تريد حذف العملية المحددة؟'
+              : 'هل تريد حذف ($count) عمليات محددة؟',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade600),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('حذف'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    final removedBackup =
+        _items.where((e) => _selectedIds.contains(e.id)).toList();
+    setState(() {
+      _items.removeWhere((e) => _selectedIds.contains(e.id));
+      _selectionMode = false;
+      _selectedIds.clear();
+    });
+    await _saveData();
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          count == 1 ? 'تم حذف العملية' : 'تم حذف $count عمليات',
+        ),
+        action: SnackBarAction(
+          label: 'تراجع',
+          onPressed: () async {
+            setState(() {
+              _items.addAll(removedBackup);
+              _items.sort((a, b) => b.date.compareTo(a.date));
+            });
+            await _saveData();
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _openAddSheet({TransactionItem? existing}) async {
@@ -386,7 +497,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _deleteItem(TransactionItem item) async {
     final idx = _items.indexOf(item);
-    setState(() => _items.remove(item));
+    setState(() {
+      _items.remove(item);
+      _selectedIds.remove(item.id);
+    });
     await _saveData();
     if (!mounted) return;
     ScaffoldMessenger.of(context).clearSnackBars();
@@ -536,236 +650,343 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final monthLabel = intl.DateFormat('MMMM yyyy', 'ar').format(_selectedMonth);
-    final filtered = _monthItems.where((e) {
-      if (_selectedTab == 1) return !e.isIncome;
-      if (_selectedTab == 2) return e.isIncome;
-      return true;
-    }).toList();
+    final filtered = _filteredItems;
+    final allVisibleSelected =
+        filtered.isNotEmpty && filtered.every((e) => _selectedIds.contains(e.id));
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('مصاريفي',
-            style: TextStyle(fontWeight: FontWeight.bold)),
-        centerTitle: false,
-        actions: [
-          Stack(
-            alignment: Alignment.center,
-            children: [
-              IconButton(
-                tooltip: 'تحديثات التطبيق',
-                icon: const Icon(Icons.system_update_rounded),
-                onPressed: _openUpdateDialog,
-              ),
-              if (_hasUpdateAvailable)
-                Positioned(
-                  top: 10,
-                  right: 10,
-                  child: Container(
-                    width: 9,
-                    height: 9,
-                    decoration: const BoxDecoration(
-                      color: Colors.redAccent,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
+    return PopScope(
+      canPop: !_selectionMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectionMode) {
+          _exitSelectionMode();
+        }
+      },
+      child: Scaffold(
+        appBar: _selectionMode
+            ? AppBar(
+                backgroundColor: cs.secondaryContainer,
+                leading: IconButton(
+                  tooltip: 'إلغاء التحديد',
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: _exitSelectionMode,
                 ),
-            ],
-          ),
-          IconButton(
-            tooltip: 'تقرير الفئات',
-            icon: const Icon(Icons.pie_chart_rounded),
-            onPressed: _showReportsDialog,
-          ),
-          IconButton(
-            tooltip: 'تغيير العملة',
-            icon: const Icon(Icons.currency_exchange_rounded),
-            onPressed: _pickCurrency,
-          ),
-        ],
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : Column(
-              children: [
-                Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                title: Text(
+                  'محدد: ${_selectedIds.length}',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                actions: [
+                  TextButton.icon(
+                    onPressed:
+                        filtered.isEmpty ? null : () => _toggleSelectAll(filtered),
+                    icon: Icon(
+                      allVisibleSelected
+                          ? Icons.deselect_rounded
+                          : Icons.select_all_rounded,
+                    ),
+                    label: Text(allVisibleSelected ? 'إلغاء الكل' : 'تحديد الكل'),
+                  ),
+                  IconButton(
+                    tooltip: 'حذف المحدد',
+                    icon: Icon(
+                      Icons.delete_rounded,
+                      color: _selectedIds.isEmpty ? null : Colors.red.shade600,
+                    ),
+                    onPressed:
+                        _selectedIds.isEmpty ? null : _confirmAndDeleteSelected,
+                  ),
+                ],
+              )
+            : AppBar(
+                title: const Text('مصاريفي',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                centerTitle: false,
+                actions: [
+                  if (filtered.isNotEmpty)
+                    IconButton(
+                      tooltip: 'تحديد للحذف',
+                      icon: const Icon(Icons.checklist_rounded),
+                      onPressed: () => _enterSelectionMode(),
+                    ),
+                  Stack(
+                    alignment: Alignment.center,
                     children: [
                       IconButton(
-                        icon: const Icon(Icons.chevron_left_rounded),
-                        onPressed: () => _changeMonth(-1),
+                        tooltip: 'تحديثات التطبيق',
+                        icon: const Icon(Icons.system_update_rounded),
+                        onPressed: _openUpdateDialog,
                       ),
-                      Text(
-                        monthLabel,
-                        style: const TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.bold),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.chevron_right_rounded),
-                        onPressed: () => _changeMonth(1),
-                      ),
+                      if (_hasUpdateAvailable)
+                        Positioned(
+                          top: 10,
+                          right: 10,
+                          child: Container(
+                            width: 9,
+                            height: 9,
+                            decoration: const BoxDecoration(
+                              color: Colors.redAccent,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
-                ),
-                Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                  child: Container(
-                    padding: const EdgeInsets.all(18),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [cs.primary, cs.primary.withOpacity(0.8)],
-                        begin: Alignment.topRight,
-                        end: Alignment.bottomLeft,
-                      ),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Column(
+                  IconButton(
+                    tooltip: 'تقرير الفئات',
+                    icon: const Icon(Icons.pie_chart_rounded),
+                    onPressed: _showReportsDialog,
+                  ),
+                  IconButton(
+                    tooltip: 'تغيير العملة',
+                    icon: const Icon(Icons.currency_exchange_rounded),
+                    onPressed: _pickCurrency,
+                  ),
+                ],
+              ),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : Column(
+                children: [
+                  Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          'الصافي المتبقي',
-                          style: TextStyle(
-                            color: cs.onPrimary.withOpacity(0.85),
-                            fontSize: 13,
-                          ),
+                        IconButton(
+                          icon: const Icon(Icons.chevron_left_rounded),
+                          onPressed: () => _changeMonth(-1),
                         ),
-                        const SizedBox(height: 4),
                         Text(
-                          _formatMoney(_balance),
-                          style: TextStyle(
-                            color: cs.onPrimary,
-                            fontSize: 26,
-                            fontWeight: FontWeight.bold,
-                          ),
+                          monthLabel,
+                          style: const TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.bold),
                         ),
-                        const SizedBox(height: 16),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _SummaryPill(
-                                label: 'الدخل',
-                                value: _formatMoney(_totalIncome),
-                                icon: Icons.arrow_downward_rounded,
-                                iconColor: const Color(0xFF4ADE80),
-                                textColor: cs.onPrimary,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: _SummaryPill(
-                                label: 'المصاريف',
-                                value: _formatMoney(_totalExpense),
-                                icon: Icons.arrow_upward_rounded,
-                                iconColor: const Color(0xFFFCA5A5),
-                                textColor: cs.onPrimary,
-                              ),
-                            ),
-                          ],
+                        IconButton(
+                          icon: const Icon(Icons.chevron_right_rounded),
+                          onPressed: () => _changeMonth(1),
                         ),
                       ],
                     ),
                   ),
-                ),
-                Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  child: SegmentedButton<int>(
-                    segments: const [
-                      ButtonSegment(value: 0, label: Text('الكل')),
-                      ButtonSegment(value: 1, label: Text('مصاريف')),
-                      ButtonSegment(value: 2, label: Text('دخل')),
-                    ],
-                    selected: {_selectedTab},
-                    onSelectionChanged: (s) =>
-                        setState(() => _selectedTab = s.first),
-                  ),
-                ),
-                Expanded(
-                  child: filtered.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.account_balance_wallet_outlined,
-                                  size: 56, color: cs.outline),
-                              const SizedBox(height: 12),
-                              Text(
-                                'لا توجد عمليات مسجلة في هذا الشهر',
-                                style: TextStyle(color: cs.onSurfaceVariant),
-                              ),
-                            ],
+                  if (!_selectionMode)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 6),
+                      child: Container(
+                        padding: const EdgeInsets.all(18),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [cs.primary, cs.primary.withOpacity(0.8)],
+                            begin: Alignment.topRight,
+                            end: Alignment.bottomLeft,
                           ),
-                        )
-                      : ListView.builder(
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
-                          itemCount: filtered.length,
-                          itemBuilder: (context, index) {
-                            final item = filtered[index];
-                            final meta = _metaFor(item.category, item.isIncome);
-                            final dateStr = intl.DateFormat('d MMM', 'ar')
-                                .format(item.date);
-                            return Dismissible(
-                              key: ValueKey(item.id),
-                              direction: DismissDirection.endToStart,
-                              background: Container(
-                                margin: const EdgeInsets.only(bottom: 10),
-                                decoration: BoxDecoration(
-                                  color: Colors.red.shade600,
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                                alignment: Alignment.centerLeft,
-                                padding: const EdgeInsets.only(left: 20),
-                                child: const Icon(Icons.delete_rounded,
-                                    color: Colors.white),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              'الصافي المتبقي',
+                              style: TextStyle(
+                                color: cs.onPrimary.withOpacity(0.85),
+                                fontSize: 13,
                               ),
-                              onDismissed: (_) => _deleteItem(item),
-                              child: Card(
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _formatMoney(_balance),
+                              style: TextStyle(
+                                color: cs.onPrimary,
+                                fontSize: 26,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _SummaryPill(
+                                    label: 'الدخل',
+                                    value: _formatMoney(_totalIncome),
+                                    icon: Icons.arrow_downward_rounded,
+                                    iconColor: const Color(0xFF4ADE80),
+                                    textColor: cs.onPrimary,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: _SummaryPill(
+                                    label: 'المصاريف',
+                                    value: _formatMoney(_totalExpense),
+                                    icon: Icons.arrow_upward_rounded,
+                                    iconColor: const Color(0xFFFCA5A5),
+                                    textColor: cs.onPrimary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    child: SegmentedButton<int>(
+                      segments: const [
+                        ButtonSegment(value: 0, label: Text('الكل')),
+                        ButtonSegment(value: 1, label: Text('مصاريف')),
+                        ButtonSegment(value: 2, label: Text('دخل')),
+                      ],
+                      selected: {_selectedTab},
+                      onSelectionChanged: (s) =>
+                          setState(() => _selectedTab = s.first),
+                    ),
+                  ),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.account_balance_wallet_outlined,
+                                    size: 56, color: cs.outline),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'لا توجد عمليات مسجلة في هذا الشهر',
+                                  style: TextStyle(color: cs.onSurfaceVariant),
+                                ),
+                              ],
+                            ),
+                          )
+                        : ListView.builder(
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
+                            itemCount: filtered.length,
+                            itemBuilder: (context, index) {
+                              final item = filtered[index];
+                              final meta =
+                                  _metaFor(item.category, item.isIncome);
+                              final dateStr = intl.DateFormat('d MMM', 'ar')
+                                  .format(item.date);
+                              final isSelected = _selectedIds.contains(item.id);
+
+                              final card = Card(
                                 elevation: 0,
+                                color: isSelected
+                                    ? cs.primaryContainer.withOpacity(0.55)
+                                    : null,
                                 margin: const EdgeInsets.only(bottom: 10),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(16),
                                   side: BorderSide(
-                                    color: cs.outlineVariant.withOpacity(0.5),
+                                    color: isSelected
+                                        ? cs.primary
+                                        : cs.outlineVariant.withOpacity(0.5),
+                                    width: isSelected ? 1.5 : 1,
                                   ),
                                 ),
                                 child: ListTile(
-                                  onTap: () => _openAddSheet(existing: item),
-                                  leading: CircleAvatar(
-                                    backgroundColor:
-                                        meta.color.withOpacity(0.14),
-                                    child: Icon(meta.icon,
-                                        color: meta.color, size: 22),
-                                  ),
+                                  onLongPress: () {
+                                    if (!_selectionMode) {
+                                      _enterSelectionMode(item.id);
+                                    } else {
+                                      _toggleSelection(item.id);
+                                    }
+                                  },
+                                  onTap: () {
+                                    if (_selectionMode) {
+                                      _toggleSelection(item.id);
+                                    } else {
+                                      _openAddSheet(existing: item);
+                                    }
+                                  },
+                                  leading: _selectionMode
+                                      ? Checkbox(
+                                          value: isSelected,
+                                          onChanged: (_) =>
+                                              _toggleSelection(item.id),
+                                        )
+                                      : CircleAvatar(
+                                          backgroundColor:
+                                              meta.color.withOpacity(0.14),
+                                          child: Icon(meta.icon,
+                                              color: meta.color, size: 22),
+                                        ),
                                   title: Text(
                                     item.title,
                                     style: const TextStyle(
                                         fontWeight: FontWeight.w600),
                                   ),
                                   subtitle: Text('${item.category} • $dateStr'),
-                                  trailing: Text(
-                                    '${item.isIncome ? '+' : '-'} ${_formatMoney(item.amount)}',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 15,
-                                      color: item.isIncome
-                                          ? const Color(0xFF16A34A)
-                                          : const Color(0xFFDC2626),
-                                    ),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        '${item.isIncome ? '+' : '-'} ${_formatMoney(item.amount)}',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 15,
+                                          color: item.isIncome
+                                              ? const Color(0xFF16A34A)
+                                              : const Color(0xFFDC2626),
+                                        ),
+                                      ),
+                                      if (!_selectionMode) ...[
+                                        const SizedBox(width: 4),
+                                        IconButton(
+                                          tooltip: 'حذف',
+                                          visualDensity: VisualDensity.compact,
+                                          icon: Icon(
+                                            Icons.delete_outline_rounded,
+                                            size: 20,
+                                            color: cs.error,
+                                          ),
+                                          onPressed: () => _deleteItem(item),
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 ),
-                              ),
-                            );
-                          },
-                        ),
-                ),
-              ],
-            ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _openAddSheet(),
-        icon: const Icon(Icons.add_rounded),
-        label: const Text('إضافة عملية'),
+                              );
+
+                              if (_selectionMode) return card;
+
+                              return Dismissible(
+                                key: ValueKey(item.id),
+                                direction: DismissDirection.endToStart,
+                                background: Container(
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  decoration: BoxDecoration(
+                                    color: Colors.red.shade600,
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  alignment: Alignment.centerLeft,
+                                  padding: const EdgeInsets.only(left: 20),
+                                  child: const Icon(Icons.delete_rounded,
+                                      color: Colors.white),
+                                ),
+                                onDismissed: (_) => _deleteItem(item),
+                                child: card,
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+        floatingActionButton: _selectionMode
+            ? (_selectedIds.isNotEmpty
+                ? FloatingActionButton.extended(
+                    backgroundColor: Colors.red.shade600,
+                    foregroundColor: Colors.white,
+                    onPressed: _confirmAndDeleteSelected,
+                    icon: const Icon(Icons.delete_rounded),
+                    label: Text('حذف المحدد (${_selectedIds.length})'),
+                  )
+                : null)
+            : FloatingActionButton.extended(
+                onPressed: () => _openAddSheet(),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('إضافة عملية'),
+              ),
       ),
     );
   }
