@@ -51,7 +51,7 @@ jobs:
           EOF
 
           python3 - << 'PYEOF'
-          import os, re
+          import os
 
           gradle_kts = "android/app/build.gradle.kts"
           gradle_groovy = "android/app/build.gradle"
@@ -59,7 +59,8 @@ jobs:
           if os.path.exists(gradle_kts):
               with open(gradle_kts, "r") as f:
                   content = f.read()
-              header = '''import java.util.Properties
+
+              keystore_loader = '''import java.util.Properties
           import java.io.FileInputStream
 
           val keystoreProperties = Properties()
@@ -68,7 +69,24 @@ jobs:
               keystoreProperties.load(FileInputStream(keystorePropertiesFile))
           }
           '''
-              content = header + "\n" + content
+
+              # Place keystore_loader AFTER plugins { ... } block
+              idx = content.find("plugins {")
+              if idx != -1:
+                  brace_count = 0
+                  end_idx = idx
+                  for i in range(idx, len(content)):
+                      if content[i] == "{":
+                          brace_count += 1
+                      elif content[i] == "}":
+                          brace_count -= 1
+                          if brace_count == 0:
+                              end_idx = i + 1
+                              break
+                  content = content[:end_idx] + "\n\n" + keystore_loader + "\n" + content[end_idx:]
+              else:
+                  content = keystore_loader + "\n" + content
+
               signing_block = '''    signingConfigs {
                   create("release") {
                       keyAlias = keystoreProperties.getProperty("keyAlias")
@@ -80,21 +98,40 @@ jobs:
               buildTypes {'''
               content = content.replace("    buildTypes {", signing_block, 1)
               content = content.replace(
-                  "signingConfig = signingConfigs.getByName(\"debug\")",
-                  "signingConfig = signingConfigs.getByName(\"release\")"
+                  'signingConfig = signingConfigs.getByName("debug")',
+                  'signingConfig = signingConfigs.getByName("release")'
               )
               with open(gradle_kts, "w") as f:
                   f.write(content)
+
           elif os.path.exists(gradle_groovy):
               with open(gradle_groovy, "r") as f:
                   content = f.read()
-              header = '''def keystoreProperties = new Properties()
+
+              keystore_loader = '''def keystoreProperties = new Properties()
           def keystorePropertiesFile = rootProject.file('key.properties')
           if (keystorePropertiesFile.exists()) {
               keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
           }
           '''
-              content = header + "\n" + content
+
+              # Place keystore_loader AFTER plugins { ... } block
+              idx = content.find("plugins {")
+              if idx != -1:
+                  brace_count = 0
+                  end_idx = idx
+                  for i in range(idx, len(content)):
+                      if content[i] == "{":
+                          brace_count += 1
+                      elif content[i] == "}":
+                          brace_count -= 1
+                          if brace_count == 0:
+                              end_idx = i + 1
+                              break
+                  content = content[:end_idx] + "\n\n" + keystore_loader + "\n" + content[end_idx:]
+              else:
+                  content = keystore_loader + "\n" + content
+
               signing_block = '''    signingConfigs {
                   release {
                       keyAlias keystoreProperties['keyAlias']
@@ -121,5 +158,5 @@ jobs:
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: masarifi-v1.0.1-release-apk
+          name: masarifi-v1.0.2-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
