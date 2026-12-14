@@ -1,19 +1,16 @@
-name: Build Android Release APK
+name: Build Release APK
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Setup Java 17
@@ -31,183 +28,90 @@ jobs:
 
       - name: Generate Android Platform Files & Configure Permissions
         run: |
-          flutter create --platforms=android --project-name masarifi --org com.masarifi.app .
+          flutter create --platforms=android .
           rm -rf test
+          python3 - << 'EOF'
+          import os, re
 
-          python3 - << 'PYEOF'
+          # 1. AndroidManifest.xml permissions
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           with open(manifest_path, "r", encoding="utf-8") as f:
               manifest = f.read()
 
-          perms = '''    <uses-permission android:name="android.permission.INTERNET"/>
-              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
-              <uses-permission android:name="android.permission.USE_BIOMETRIC"/>'''
+          perms = [
+              '<uses-permission android:name="android.permission.INTERNET" />',
+              '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+          ]
+          for p in perms:
+              if p not in manifest:
+                  manifest = manifest.replace("<application", f"    {p}\n    <application", 1)
 
-          if "android.permission.INTERNET" not in manifest:
-              manifest = manifest.replace("<application", perms + "\n    <application", 1)
-
+          manifest = re.sub(r'android:label="[^"]*"', 'android:label="مصاريفي"', manifest)
           with open(manifest_path, "w", encoding="utf-8") as f:
               f.write(manifest)
-          PYEOF
 
-      - name: Configure MainActivity for Biometric Authentication
-        run: |
-          python3 - << 'PYEOF'
-          import os, glob
-
-          kt_files = glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True)
-          for path in kt_files:
-              with open(path, "r", encoding="utf-8") as f:
-                  txt = f.read()
-              txt = txt.replace(
-                  "import io.flutter.embedding.android.FlutterActivity",
-                  "import io.flutter.embedding.android.FlutterFragmentActivity"
-              ).replace(
-                  ": FlutterActivity()",
-                  ": FlutterFragmentActivity()"
+          # 2. Generate consistent Release Keystore
+          keystore_path = "android/app/masarifi-release.jks"
+          if not os.path.exists(keystore_path):
+              os.system(
+                  f'keytool -genkey -v -keystore {keystore_path} '
+                  '-keyalg RSA -keysize 2048 -validity 10000 '
+                  '-alias masarifi_key '
+                  '-storepass masarifi2026pass '
+                  '-keypass masarifi2026pass '
+                  '-dname "CN=Masarifi, OU=Mobile, O=MasarifiApp, L=Tanta, S=Gharbia, C=EG"'
               )
-              with open(path, "w", encoding="utf-8") as f:
-                  f.write(txt)
-          PYEOF
 
-      - name: Generate Consistent Release Keystore & Configure Signing
-        run: |
-          keytool -genkey -v \
-            -keystore android/app/masarifi-release.jks \
-            -alias masarifi_key \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass Masarifi@2026 \
-            -keypass Masarifi@2026 \
-            -dname "CN=Masarifi, OU=Mobile, O=MasarifiApp, L=Tanta, ST=Gharbia, C=EG"
-
-          cat << 'EOF' > android/key.properties
-          storePassword=Masarifi@2026
-          keyPassword=Masarifi@2026
-          keyAlias=masarifi_key
-          storeFile=masarifi-release.jks
-          EOF
-
-          python3 - << 'PYEOF'
-          import os
-
+          # 3. Configure signingConfigs in build.gradle or build.gradle.kts
           gradle_kts = "android/app/build.gradle.kts"
           gradle_groovy = "android/app/build.gradle"
 
           if os.path.exists(gradle_kts):
-              with open(gradle_kts, "r") as f:
+              with open(gradle_kts, "r", encoding="utf-8") as f:
                   content = f.read()
-
-              keystore_loader = '''import java.util.Properties
-          import java.io.FileInputStream
-
-          val keystoreProperties = Properties()
-          val keystorePropertiesFile = rootProject.file("key.properties")
-          if (keystorePropertiesFile.exists()) {
-              keystoreProperties.load(FileInputStream(keystorePropertiesFile))
-          }
-          '''
-
-              idx = content.find("plugins {")
-              if idx != -1:
-                  brace_count = 0
-                  end_idx = idx
-                  for i in range(idx, len(content)):
-                      if content[i] == "{":
-                          brace_count += 1
-                      elif content[i] == "}":
-                          brace_count -= 1
-                          if brace_count == 0:
-                              end_idx = i + 1
-                              break
-                  content = content[:end_idx] + "\n\n" + keystore_loader + "\n" + content[end_idx:]
-              else:
-                  content = keystore_loader + "\n" + content
-
-              signing_block = '''    signingConfigs {
+              signing_block = '''
+              signingConfigs {
                   create("release") {
-                      keyAlias = keystoreProperties.getProperty("keyAlias")
-                      keyPassword = keystoreProperties.getProperty("keyPassword")
-                      storeFile = file(keystoreProperties.getProperty("storeFile"))
-                      storePassword = keystoreProperties.getProperty("storePassword")
+                      storeFile = file("masarifi-release.jks")
+                      storePassword = "masarifi2026pass"
+                      keyAlias = "masarifi_key"
+                      keyPassword = "masarifi2026pass"
                   }
               }
-              buildTypes {'''
-              content = content.replace("    buildTypes {", signing_block, 1)
-              content = content.replace(
-                  'signingConfig = signingConfigs.getByName("debug")',
-                  'signingConfig = signingConfigs.getByName("release")'
-              )
-              with open(gradle_kts, "w") as f:
+              '''
+              if "signingConfigs" not in content:
+                  content = content.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
+              content = content.replace("signingConfig = signingConfigs.getByName(\"debug\")", "signingConfig = signingConfigs.getByName(\"release\")")
+              with open(gradle_kts, "w", encoding="utf-8") as f:
                   f.write(content)
-
           elif os.path.exists(gradle_groovy):
-              with open(gradle_groovy, "r") as f:
+              with open(gradle_groovy, "r", encoding="utf-8") as f:
                   content = f.read()
-
-              keystore_loader = '''def keystoreProperties = new Properties()
-          def keystorePropertiesFile = rootProject.file('key.properties')
-          if (keystorePropertiesFile.exists()) {
-              keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
-          }
-          '''
-
-              idx = content.find("plugins {")
-              if idx != -1:
-                  brace_count = 0
-                  end_idx = idx
-                  for i in range(idx, len(content)):
-                      if content[i] == "{":
-                          brace_count += 1
-                      elif content[i] == "}":
-                          brace_count -= 1
-                          if brace_count == 0:
-                              end_idx = i + 1
-                              break
-                  content = content[:end_idx] + "\n\n" + keystore_loader + "\n" + content[end_idx:]
-              else:
-                  content = keystore_loader + "\n" + content
-
-              signing_block = '''    signingConfigs {
+              signing_block = '''
+              signingConfigs {
                   release {
-                      keyAlias keystoreProperties['keyAlias']
-                      keyPassword keystoreProperties['keyPassword']
-                      storeFile file(keystoreProperties['storeFile'])
-                      storePassword keystoreProperties['storePassword']
+                      storeFile file("masarifi-release.jks")
+                      storePassword "masarifi2026pass"
+                      keyAlias "masarifi_key"
+                      keyPassword "masarifi2026pass"
                   }
               }
-              buildTypes {'''
-              content = content.replace("    buildTypes {", signing_block, 1)
-              content = content.replace(
-                  "signingConfig signingConfigs.debug",
-                  "signingConfig signingConfigs.release"
-              )
-              with open(gradle_groovy, "w") as f:
+              '''
+              if "signingConfigs" not in content:
+                  content = content.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
+              content = content.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
+              with open(gradle_groovy, "w", encoding="utf-8") as f:
                   f.write(content)
-          PYEOF
+          EOF
 
       - name: Install Dependencies & Build Release APK
         run: |
           flutter pub get
-          flutter build apk --release
-
-      - name: Extract App Version
-        id: app_ver
-        run: |
-          VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
-          echo "version=$VER" >> $GITHUB_OUTPUT
+          flutter build apk --release --no-tree-shake-icons
 
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: masarifi-v${{ steps.app_ver.outputs.version }}-release-apk
+          name: masarifi-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
-
-      - name: Publish GitHub Release for In-App Auto-Update
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.app_ver.outputs.version }}
-          name: مصاريفي v${{ steps.app_ver.outputs.version }}
-          body: تحديث جديد لتطبيق مصاريفي (v${{ steps.app_ver.outputs.version }})
-          files: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
